@@ -385,6 +385,27 @@ describe('unified memory-store', () => {
       const forgot = store.executeAction('memory.forget', { target: 'OnlyInProfile' })
       assert.equal(forgot.result.recent_removed, 1)
       assert.equal(forgot.result.ui_removed, 1)
+
+      // Batched memory recording commits multiple ops in one atomic save
+      store.recordBatchMemory(
+        {
+          ops: [
+            { action: 'app.open', app: 'BatchApp' },
+            { action: 'browser.open', url: 'https://docs.example.com/guide?token=drop#sec' },
+            { action: 'window.action', app: 'BatchApp', window_action: 'left-half' },
+          ],
+        },
+        {
+          results: [
+            { ok: true, result: { app: 'BatchApp', bundle_id: 'com.test.batchapp', path: '/Applications/BatchApp.app' } },
+            { ok: true, result: { default_app: '/Applications/Safari.app' } },
+            { ok: true, method: 'ax.window', result: { app: 'BatchApp', bundle_id: 'com.test.batchapp', path: '/Applications/BatchApp.app' } },
+          ],
+        },
+      )
+      assert.equal(store.lookupApp('BatchApp')?.bundle_id, 'com.test.batchapp')
+      assert.equal(store.listUrls().find((u) => u.url === 'https://docs.example.com/guide')?.default_app, '/Applications/Safari.app')
+      assert.equal(store.load().recent_actions[0]?.action, 'window.action')
     })
   })
 })

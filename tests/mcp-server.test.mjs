@@ -1553,4 +1553,98 @@ rl.on("line", (line) => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('guards mixed LF/CRLF LSP framing, oversized frames, sequential JSON-RPC batches, strict appMatches AND semantics, desktop_state total failure, and press XPC memory recording', async () => {
+    // 1. LF-terminated LSP header followed immediately by CRLF-terminated LSP frame must not corrupt frame 1
+    const body1 = JSON.stringify({ jsonrpc: '2.0', id: 21, method: 'ping' })
+    const body2 = JSON.stringify({ jsonrpc: '2.0', id: 22, method: 'ping' })
+    const mixedFrames = `Content-Length: ${Buffer.byteLength(body1, 'utf8')}\n\n${body1}`
+      + `Content-Length: ${Buffer.byteLength(body2, 'utf8')}\r\n\r\n${body2}`
+    const mixedRes = await runStdioSession([mixedFrames])
+    assert.equal(mixedRes.code, 0, `stderr=${mixedRes.stderr}`)
+    const parsedMixed = parseLspFrames(mixedRes.stdout)
+    assert.equal(parsedMixed.length, 2)
+    assert.deepEqual(parsedMixed.map((m) => m.id), [21, 22])
+
+    // 2. Oversized Content-Length frame returns JSON-RPC -32600 error instead of silently hanging
+    const overRes = await runStdioSession(['Content-Length: 99999999\r\n\r\n{}'])
+    assert.equal(overRes.code, 0)
+    const overFrames = parseLspFrames(overRes.stdout)
+    assert.equal(overFrames.length, 1)
+    assert.equal(overFrames[0].error.code, -32600)
+
+    // 3. desktop_state errors when all 4 probes fail, and appMatches enforces AND semantics on pid+bundle_id
+    const dir = mkdtempSync(join(tmpdir(), 'ag-macos-edge-'))
+    try {
+      let desktopMode = 'all_fail'
+      const mockEngine = createEngineClient({
+        memoryPath: join(dir, 'memory.json'),
+        async rpcOnce(req) {
+          if (req.cmd === 'batch' && desktopMode === 'all_fail') {
+            return {
+              ok: true,
+              result: {
+                count: 4,
+                results: [
+                  { ok: false, error: { code: 'E', message: 'fail' } },
+                  { ok: false, error: { code: 'E', message: 'fail' } },
+                  { ok: false, error: { code: 'E', message: 'fail' } },
+                  { ok: false, error: { code: 'E', message: 'fail' } },
+                ],
+              },
+            }
+          }
+          if (req.cmd === 'app.list') {
+            return { ok: true, method: 'mock', latency_us: 100, result: { count: 1, apps: [{ app: 'Finder', bundle_id: 'com.apple.finder', pid: 10 }] } }
+          }
+          return { ok: true, method: 'mock', latency_us: 100, result: req.args || {} }
+        },
+      })
+      const mockDriver = {
+        async request(cmd) {
+          if (cmd === 'ax.act') {
+            const err = new Error('AX_ACTION_UNSUPPORTED: no AXPress')
+            err.code = 'AX_ACTION_UNSUPPORTED'
+            err.detail = { pid: 500, window_id: 600, app: 'HostApp', bundle_id: 'com.test.xpcpress', center: { x: 100, y: 100 }, locator: { role: 'AXGroup', label: 'Btn' } }
+            throw err
+          }
+          if (cmd === 'bg.click') {
+            return { ok: true, method: 'skylight.bg.click', latency_us: 200, result: { pid: 9001, host_pid: 500, remote_xpc_pid: 9001, window_id: 601 } }
+          }
+          return { ok: true, result: {} }
+        },
+        async health() { return { available: true } },
+        close() {},
+      }
+      const server = createMcpServer({ engine: mockEngine, driver: mockDriver })
+
+      const failDesk = await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'macos_inspect', arguments: { mode: 'desktop_state' } } })
+      assert.equal(failDesk.result.isError, true)
+      assert.match(failDesk.result.content[0].text, /all desktop_state probes failed/)
+
+      // Strict AND semantics: pid=999 does NOT match Finder(pid=10) even when bundle_id matches
+      desktopMode = 'normal'
+      const badComboWait = await server.handleMessage({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'macos_wait', arguments: { condition: 'app_running', pid: 999, bundle_id: 'com.apple.finder', timeout_ms: 120, interval_ms: 50 } },
+      })
+      assert.equal(badComboWait.result.isError, true)
+      assert.match(badComboWait.result.content[0].text, /WAIT_TIMEOUT/)
+
+      // press background fallback records remote_xpc_pid discovered by bg.click into memory profile
+      const xpcPress = await server.handleMessage({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'macos_element', arguments: { element_token: 's1:e1', action: 'press', fallback_click: true } },
+      })
+      assert.equal(xpcPress.result.isError, undefined)
+      assert.equal(mockEngine.memory.lookupAppProfile('com.test.xpcpress')?.has_remote_xpc_panels, true)
+      server.close()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

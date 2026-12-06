@@ -1,54 +1,54 @@
 /**
- * Token-efficient rendering, JSON-preserving snapshot trimming, and error formatting.
+ * Token-efficient rendering, O(N) single-pass JSON-preserving snapshot trimming, and error formatting.
  */
 
-export function normalizeHint(text) {
-  return String(text)
-    .replace(/--bundle <bundle-id>/g, 'bundle_id')
-    .replace(/--pid/g, 'pid')
+export const normalizeHint = (text) => String(text).replace(/--bundle <bundle-id>/g, 'bundle_id').replace(/--pid/g, 'pid')
+export const renderError = (error) => `ERROR ${error instanceof Error ? error.message : String(error)}`
+const trunc = (s, maxLen) => (typeof s === 'string' && s.length > maxLen ? `${s.slice(0, maxLen)}…` : s)
+
+function jsonEscapedPrefix(text, budget) {
+  let used = 0, i = 0
+  const n = text.length
+  while (i < n) {
+    const c = text.charCodeAt(i)
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < n) {
+      const lo = text.charCodeAt(i + 1)
+      if (lo >= 0xdc00 && lo <= 0xdfff) {
+        if (used + 2 > budget) break
+        used += 2; i += 2; continue
+      }
+    }
+    const cost = (c === 0x22 || c === 0x5c || c === 0x08 || c === 0x0c || c === 0x0a || c === 0x0d || c === 0x09) ? 2
+      : (c < 0x20 || (c >= 0xd800 && c <= 0xdfff)) ? 6 : 1
+    if (used + cost > budget) break
+    used += cost; i += 1
+  }
+  return text.slice(0, i)
+}
+
+function fitTextPayload(payload, maxChars) {
+  if (!payload || typeof payload !== 'object' || typeof payload.text !== 'string') return null
+  const { text: fullText, ...rest } = payload
+  const baseLen = JSON.stringify({ ...rest, text: '', truncated: true }).length
+  if (baseLen > maxChars) return null
+  const candidate = JSON.stringify({ ...rest, text: jsonEscapedPrefix(fullText, maxChars - baseLen), truncated: true })
+  return candidate.length <= maxChars ? candidate : null
 }
 
 export function renderControlValue(value, maxChars = 6000) {
-  const method = value.method ? ` method=${value.method}` : ''
-  const memory = value.memory && value.memory !== 'miss' ? ` memory=${value.memory}` : ''
-  const degraded = value.degraded ? ` degraded_from=${value.degraded_from || 'native'}` : ''
-  const latency = Number.isFinite(value.latency_ms) ? value.latency_ms.toFixed(2) : '0.00'
-  const head = `OK ${value.action} ${latency}ms${method}${memory}${degraded}`
+  const head = `OK ${value.action} ${(Number.isFinite(value.latency_ms) ? value.latency_ms : 0).toFixed(2)}ms`
+    + (value.method ? ` method=${value.method}` : '')
+    + (value.memory && value.memory !== 'miss' ? ` memory=${value.memory}` : '')
+    + (value.degraded ? ` degraded_from=${value.degraded_from || 'native'}` : '')
   const payload = value.result ?? {}
-  let body = JSON.stringify(payload)
-  if (body.length > maxChars && payload && typeof payload === 'object' && typeof payload.text === 'string') {
-    const { text: fullText, ...rest } = payload
-    const safeSlice = (n) => {
-      if (n <= 0) return ''
-      const code = fullText.charCodeAt(n - 1)
-      return (code >= 0xd800 && code <= 0xdbff) ? fullText.slice(0, n - 1) : fullText.slice(0, n)
-    }
-    let lo = 0
-    let hi = Math.min(fullText.length, maxChars)
-    let best = ''
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1
-      const candidate = JSON.stringify({ ...rest, text: safeSlice(mid), truncated: true })
-      if (candidate.length <= maxChars) {
-        best = candidate
-        lo = mid + 1
-      } else {
-        hi = mid - 1
-      }
-    }
-    if (best) {
-      return `${head}\n${best}`
-    }
+  if (typeof payload?.text === 'string' && payload.text.length > maxChars) {
+    const fitted = fitTextPayload(payload, maxChars)
+    if (fitted) return `${head}\n${fitted}`
   }
-  const text = body.length > maxChars
-    ? `${body.slice(0, maxChars)}… [truncated ${body.length - maxChars} chars]`
-    : body
-  return `${head}\n${text}`
-}
-
-function truncateStr(s, maxLen) {
-  if (typeof s !== 'string' || s.length <= maxLen) return s
-  return `${s.slice(0, maxLen)}…`
+  const body = JSON.stringify(payload)
+  if (body.length <= maxChars) return `${head}\n${body}`
+  const fitted = fitTextPayload(payload, maxChars)
+  return fitted ? `${head}\n${fitted}` : `${head}\n${body.slice(0, maxChars)}… [truncated ${body.length - maxChars} chars]`
 }
 
 function compactElementRow(el) {
@@ -56,12 +56,12 @@ function compactElementRow(el) {
   const out = {}
   if (el.token !== undefined) out.token = el.token
   if (el.role !== undefined) out.role = el.role
-  if (el.title !== undefined) out.title = truncateStr(el.title, 60)
-  if (el.description !== undefined) out.description = truncateStr(el.description, 60)
-  if (el.label !== undefined) out.label = truncateStr(el.label, 60)
-  if (el.placeholder !== undefined) out.placeholder = truncateStr(el.placeholder, 60)
-  if (el.identifier !== undefined) out.identifier = truncateStr(el.identifier, 80)
-  if (el.value !== undefined) out.value = truncateStr(el.value, 60)
+  if (el.title !== undefined) out.title = trunc(el.title, 60)
+  if (el.description !== undefined) out.description = trunc(el.description, 60)
+  if (el.label !== undefined) out.label = trunc(el.label, 60)
+  if (el.placeholder !== undefined) out.placeholder = trunc(el.placeholder, 60)
+  if (el.identifier !== undefined) out.identifier = trunc(el.identifier, 80)
+  if (el.value !== undefined) out.value = trunc(el.value, 60)
   if (el.enabled === false) out.enabled = false
   if (el.focused === true) out.focused = true
   if (el.editable === true) out.editable = true
@@ -69,104 +69,56 @@ function compactElementRow(el) {
   return out
 }
 
-/**
- * JSON-preserving budget trimmer for `macos_inspect` snapshots (`window_state` / `find_elements`).
- * Stage 1 compacts verbose per-element fields (`frame`, `actions`, `depth`, `subrole`, long text)
- * without dropping any rows. Stage 2 compacts `focused` if needed and trims tail elements via
- * binary search while keeping `snapshot_id`, `app`, `window`, and `focused` intact as valid JSON.
- */
 export function trimInspectResult(result, maxChars = 18000) {
-  if (!result || typeof result !== 'object') return result
-  if (JSON.stringify(result).length <= maxChars) return result
-
+  if (!result || typeof result !== 'object' || JSON.stringify(result).length <= maxChars) return result
   const elems = Array.isArray(result.elements) ? result.elements : null
   if (!elems) return result
 
-  const buildEnvelope = (list, extra = {}, focusedVal = result.focused, trimMeta = false) => {
+  const build = (list, extra, focusedVal, trimMeta = false) => {
     const env = {}
     for (const [k, v] of Object.entries(result)) {
       if (k === 'elements' || k === 'focused') continue
-      if (trimMeta && k === 'window' && v && typeof v === 'object' && typeof v.title === 'string' && v.title.length > 80) {
-        env[k] = { ...v, title: truncateStr(v.title, 80) }
-      } else if (trimMeta && k === 'root' && v && typeof v === 'object' && typeof v.title === 'string' && v.title.length > 80) {
-        env[k] = { ...v, title: truncateStr(v.title, 80) }
-      } else {
-        env[k] = v
-      }
+      env[k] = (trimMeta && (k === 'window' || k === 'root') && typeof v?.title === 'string' && v.title.length > 80)
+        ? { ...v, title: trunc(v.title, 80) } : v
     }
     if (focusedVal !== undefined) env.focused = focusedVal
-    Object.assign(env, extra)
-    env.elements = list
-    return env
+    return Object.assign(env, extra, { elements: list })
   }
 
-  const compacted = elems.map(compactElementRow)
-  const stage1 = buildEnvelope(compacted, { output_compacted: true })
-  if (JSON.stringify(stage1).length <= maxChars) {
-    return stage1
+  const compactFocused = result.focused && typeof result.focused === 'object' ? compactElementRow(result.focused) : result.focused
+  const base1 = JSON.stringify(build([], { output_compacted: true }, result.focused)).length
+  const base1Cf = JSON.stringify(build([], { output_compacted: true }, compactFocused)).length
+  const compacted = [], lens = []
+  let totalElemChars = 0, fitsStage1 = true
+  for (let i = 0; i < elems.length; i += 1) {
+    const c = compactElementRow(elems[i])
+    const len = JSON.stringify(c).length
+    compacted.push(c); lens.push(len)
+    totalElemChars += len + (i > 0 ? 1 : 0)
+    if (base1Cf + totalElemChars > maxChars) { fitsStage1 = false; break }
+  }
+  if (fitsStage1) {
+    return build(compacted, { output_compacted: true }, base1 + totalElemChars <= maxChars ? result.focused : compactFocused)
   }
 
-  const compactFocused = result.focused && typeof result.focused === 'object'
-    ? compactElementRow(result.focused)
-    : result.focused
-  const stage1Focused = buildEnvelope(compacted, { output_compacted: true }, compactFocused)
-  if (JSON.stringify(stage1Focused).length <= maxChars) {
-    return stage1Focused
+  const meta = (count) => ({ output_compacted: true, truncated: true, element_count: count, omitted_elements: elems.length - count })
+  const firstCost = lens[0] || 0
+  const keepRawFocus = result.focused
+    && JSON.stringify(result.focused).length <= Math.floor(maxChars * 0.15)
+    && JSON.stringify(build([], meta(Math.min(1, elems.length)), result.focused)).length + firstCost <= maxChars
+  const focus = keepRawFocus ? result.focused : compactFocused
+  const rawShell = JSON.stringify(build([], meta(elems.length), focus)).length
+  const trimMeta = rawShell + firstCost > maxChars
+  let used = trimMeta ? JSON.stringify(build([], meta(elems.length), focus, true)).length : rawShell
+  let keep = 0
+  for (let i = 0; i < elems.length; i += 1) {
+    if (i >= compacted.length) { const c = compactElementRow(elems[i]); compacted.push(c); lens.push(JSON.stringify(c).length) }
+    const add = lens[i] + (i > 0 ? 1 : 0)
+    if (used + add > maxChars) break
+    used += add; keep = i + 1
   }
-
-  const focusedForStage2 = (
-    result.focused
-    && (
-      JSON.stringify(result.focused).length > Math.floor(maxChars * 0.15)
-      || JSON.stringify(buildEnvelope(compacted.slice(0, 1), {
-        output_compacted: true,
-        truncated: true,
-        element_count: Math.min(1, compacted.length),
-        omitted_elements: Math.max(0, compacted.length - 1),
-      }, result.focused)).length > maxChars
-    )
-  ) ? compactFocused : result.focused
-
-  const probeOne = buildEnvelope(compacted.slice(0, 1), {
-    output_compacted: true,
-    truncated: true,
-    element_count: Math.min(1, compacted.length),
-    omitted_elements: Math.max(0, compacted.length - 1),
-  }, focusedForStage2, false)
-  const trimMeta = JSON.stringify(probeOne).length > maxChars
-
-  let lo = 0
-  let hi = compacted.length
-  let best = buildEnvelope([], {
-    output_compacted: true,
-    truncated: true,
-    element_count: 0,
-    omitted_elements: compacted.length,
-  }, focusedForStage2, trimMeta)
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1
-    const cand = buildEnvelope(compacted.slice(0, mid), {
-      output_compacted: true,
-      truncated: true,
-      element_count: mid,
-      omitted_elements: compacted.length - mid,
-    }, focusedForStage2, trimMeta)
-    if (JSON.stringify(cand).length <= maxChars) {
-      best = cand
-      lo = mid + 1
-    } else {
-      hi = mid - 1
-    }
-  }
-  if (JSON.stringify(best).length > maxChars && best.focused && typeof best.focused === 'object') {
-    best = { ...best, focused: compactFocused }
-  }
+  let best = build(compacted.slice(0, keep), meta(keep), focus, trimMeta)
+  while (keep > 0 && JSON.stringify(best).length > maxChars) best = build(compacted.slice(0, --keep), meta(keep), focus, trimMeta)
+  if (JSON.stringify(best).length > maxChars && best.focused && typeof best.focused === 'object') best = { ...best, focused: compactFocused }
   return best
-}
-
-export function renderError(error) {
-  if (error instanceof Error) {
-    return `ERROR ${error.message}`
-  }
-  return `ERROR ${String(error)}`
 }

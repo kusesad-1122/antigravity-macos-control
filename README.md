@@ -46,15 +46,16 @@ server/mcp-server.mjs  (Zero-dependency Node.js ESM)
    ├── server/memory-store.mjs   Unified 0600 atomic memory (~/Library/Application Support/antigravity-macos-control/memory.json)
    └── server/fallback.mjs       Optional built-in macOS fallback (osascript / open / pbcopy / defaults / shortcuts)
          │
-         ▼  Persistent stdio NDJSON (<2 ms round trip)
+         ▼  Persistent stdio NDJSON (<0.3 ms round trip)
 bin/antigravity-macos-driver  (Compiled from modular native/*.swift)
-   ├── native/SkyLightBridge.swift    SLEventPostToPid, focus-without-raise, window stamping, remote XPC routing
-   ├── native/InputEngine.swift       UCKeyTranslate keyboard layouts, chunked Unicode typing, HID + background input
-   ├── native/AXTreeWalker.swift      Batched AX IPC, AXVisibleRows-first, snapshot store & stale-token guard
-   ├── native/AppAndWindow.swift      Live NSApplication(.prohibited) + RunLoop, window tiling, AX menu traversal
-   ├── native/SystemActions.swift     App lifecycle, clipboard, CFPreferences, Shortcuts, Spotlight, diagnostics
-   ├── native/ScreenCapture.swift     Opt-in window/display capture (JPEG/PNG resize)
-   └── native/SelfTest.swift          115+ headless-safe native self-tests (--self-test)
+   ├── native/Core.swift              Fast UTF-8 JSON emitter, cached TCC checks, zero-sleep RunLoop, AX primitives
+   ├── native/AppWindow.swift         proc_listallpids LiveAppRegistry, multi-display tiling, AXMenu-aware menu click
+   ├── native/SkyLight.swift          SLEventPostToPid, focus-without-raise, window stamping, fast remote XPC routing
+   ├── native/Input.swift             Cached UCKeyTranslate layouts, chunked Unicode typing, HID + background input
+   ├── native/AXTree.swift            4-worker concurrent BFS, projection pushdown, AXVisibleRows-first, snapshot store
+   ├── native/SystemAndCapture.swift  In-process window/display capture (CG + SCKit), apps, CFPreferences, Shortcuts
+   ├── native/SelfTest.swift          128+ headless-safe native self-tests (--self-test)
+   └── native/main.swift              Buffered C getline NDJSON loop + per-request autoreleasepool + native batch
 ```
 
 ---
@@ -63,7 +64,7 @@ bin/antigravity-macos-driver  (Compiled from modular native/*.swift)
 
 | Capability | Antigravity macOS Control | AppleScript / `osascript` | Screenshot + Vision Only | Foreground HID (`pyautogui` / `cliclick`) |
 | --- | --- | --- | --- | --- |
-| **Control latency** | **2–36 ms** (persistent native driver) | 250–900 ms per subprocess | 1,500–4,000+ ms (capture + VLM) | 15–120 ms |
+| **Control latency** | **0.2–3 ms** (persistent native driver) | 250–900 ms per subprocess | 1,500–4,000+ ms (capture + VLM) | 15–120 ms |
 | **Leaves user cursor untouched** | **Yes** (SkyLight `SLEventPostToPid` + `preserve_cursor`) | Partial (clicks still move cursor) | No | No |
 | **Drives background windows without focus steal** | **Yes** (focus-without-raise + multi-window safe switching) | Limited | No | No |
 | **Remote XPC dialogs (`NSOpenPanel` / `AXSheet`)** | **Auto-routed** | Unreliable | Fragile coordinates | Requires foreground activation |
@@ -80,14 +81,16 @@ Measured end-to-end through the MCP tool handler (`server/mcp-server.mjs` → `b
 
 | Operation | Median | Min | Notes |
 | --- | ---: | ---: | --- |
-| `macos_control({ action: "screen.info" })` | **2.01 ms** | 1.66 ms | Active displays, visible frame, cursor |
-| `macos_control({ action: "clipboard.get" })` | **2.77 ms** | 1.83 ms | Native `NSPasteboard` read |
-| `macos_control({ action: "app.frontmost" })` | **3.00 ms** | 2.65 ms | Live `NSWorkspace` via RunLoop pump |
-| `macos_inspect({ mode: "ax_windows", bundle_id: "com.apple.finder" })` | **19.81 ms** | 10.47 ms | Batched AX window metadata + `window_id` |
-| `macos_control({ action: "batch", ops: [4 ops] })` | **34.65 ms** | 19.70 ms | Single round trip (`screen` + `frontmost` + `apps` + `windows`) |
-| `macos_inspect({ mode: "desktop_state" })` | **36.42 ms** | 32.75 ms | Full desktop state in 1 call |
-| `macos_inspect({ mode: "find_elements", role: "AXButton" })` | **129.65 ms** | 115.85 ms | Live deep desktop/Electron window search |
-| `macos_inspect({ mode: "window_state", interactive_only: true, compact: true })` | **164.02 ms** | 150.92 ms | Deep tree walk (`max_depth=30`) + compact output |
+| `driver.request("ping")` | **0.04 ms** | 0.03 ms | Persistent NDJSON round trip (`0.011 ms` in-driver) |
+| `macos_control({ action: "clipboard.get" })` | **0.20 ms** | 0.08 ms | Native `NSPasteboard` read |
+| `macos_control({ action: "screen.info" })` | **0.27 ms** | 0.17 ms | Active displays, visible frame, cursor |
+| `macos_control({ action: "app.frontmost" })` | **0.28 ms** | 0.11 ms | Live `NSWorkspace` via zero-sleep RunLoop drain |
+| `driver.request("app.list")` | **0.31 ms** | 0.19 ms | Incremental `proc_listallpids` + `LiveAppRegistry` |
+| `macos_inspect({ mode: "ax_windows", bundle_id: "com.apple.finder" })` | **2.04 ms** | 1.61 ms | Batched AX window metadata + `window_id` |
+| `macos_inspect({ mode: "desktop_state" })` | **2.11 ms** | 1.55 ms | Full desktop state (`screen` + `frontmost` + `apps` + `windows`) in 1 batch |
+| `macos_inspect({ mode: "find_elements", role: "AXButton" })` | **75.01 ms** | 69.28 ms | Projection-pushdown + 4-worker concurrent BFS on live Electron window |
+| `macos_inspect({ mode: "window_state", interactive_only: true, compact: true })` | **163.06 ms** | 129.02 ms | Deep tree walk (`max_depth=30`) + compact output on live Electron window |
+| `macos_inspect({ mode: "screenshot", max_width: 1280 })` | **104–186 ms** | 83.97 ms | In-process zero-disk CG/ScreenCaptureKit capture + JPEG encode |
 
 > Tip: Using `root_token` to scope `window_state` / `find_elements` to a single dialog, `AXSheet`, or sidebar typically completes in `< 20 ms` without invalidating the parent window snapshot.
 
@@ -111,7 +114,7 @@ cd antigravity-macos-control
 
 What `install.sh` does:
 1. Compiles `native/*.swift` into `bin/antigravity-macos-driver` (with ad-hoc `codesign`).
-2. Runs all `126` native `--self-test` checks.
+2. Runs all `128` native `--self-test` checks.
 3. Symlinks this repository into `~/.gemini/config/plugins/antigravity-macos-control` (auto-discovered by Antigravity without touching `config.json`).
 4. Runs `node scripts/doctor.mjs` to verify MCP handshake, native driver health, and macOS permissions.
 
@@ -268,16 +271,14 @@ antigravity-macos-control/
 ├── assets/logo.svg                       # Plugin icon
 ├── bin/                                  # Local build output (gitignored)
 ├── native/                               # Modular self-contained Swift native engine
-│   ├── Types.swift                       # Core types, coercion, geometry, plist/JSON helpers
-│   ├── AccessibilityCore.swift           # _AXUIElementGetWindow SPI, AX helpers, editability & readback
-│   ├── AppAndWindow.swift                # Live app/window resolution, placement, menu traversal
-│   ├── SkyLightBridge.swift              # SLEventPostToPid, focus-without-raise, remote XPC routing
-│   ├── InputEngine.swift                 # UCKeyTranslate layouts, HID + SkyLight background input
-│   ├── AXTreeWalker.swift                # Batched AX walker, AXVisibleRows-first, snapshot store
-│   ├── ScreenCapture.swift               # Opt-in screencapture + CoreGraphics resize/encode
-│   ├── SystemActions.swift               # App lifecycle, preferences, clipboard, Shortcuts, doctor
-│   ├── SelfTest.swift                    # 115+ headless-safe native self-tests
-│   └── main.swift                        # NDJSON command loop + native batch execution
+│   ├── Core.swift                        # Fast UTF-8 JSON emitter, cached TCC, zero-sleep RunLoop, AX primitives
+│   ├── AppWindow.swift                   # proc_listallpids LiveAppRegistry, multi-display tiling, AXMenu click
+│   ├── SkyLight.swift                    # SLEventPostToPid, focus-without-raise, fast remote XPC routing
+│   ├── Input.swift                       # Cached UCKeyTranslate layouts, HID + SkyLight background input
+│   ├── AXTree.swift                      # 4-worker concurrent BFS, projection pushdown, snapshot store
+│   ├── SystemAndCapture.swift            # In-process CG/ScreenCaptureKit capture, apps, CFPreferences, Shortcuts
+│   ├── SelfTest.swift                    # 128 headless-safe native self-tests
+│   └── main.swift                        # Buffered C getline NDJSON loop + autoreleasepool + native batch
 ├── scripts/
 │   ├── build.sh                          # Compile + ad-hoc codesign native driver
 │   ├── install.sh                        # One-command build, self-test, symlink & doctor

@@ -46,15 +46,16 @@ server/mcp-server.mjs  （零第三方依赖 Node.js ESM）
    ├── server/memory-store.mjs   统一 0600 原子持久化记忆（~/Library/Application Support/antigravity-macos-control/memory.json）
    └── server/fallback.mjs       可选内置系统降级（osascript / open / pbcopy / defaults / shortcuts）
          │
-         ▼  常驻 stdio NDJSON 通道（<2 ms 往返）
+         ▼  常驻 stdio NDJSON 通道（<0.3 ms 往返）
 bin/antigravity-macos-driver  （由模块化 native/*.swift 编译生成）
-   ├── native/SkyLightBridge.swift    SLEventPostToPid、无抬升焦点切换、窗口坐标盖章、远程 XPC 自动路由
-   ├── native/InputEngine.swift       UCKeyTranslate 键盘布局感知、UTF-16 分块输入、前台 HID 与后台投递
-   ├── native/AXTreeWalker.swift      批量 AX IPC、AXVisibleRows 优先遍历、快照仓库与防过期令牌保护
-   ├── native/AppAndWindow.swift      实时 NSApplication(.prohibited) + RunLoop、窗口分屏、AX 菜单点击
-   ├── native/SystemActions.swift     应用生命周期、剪贴板、CFPreferences、Shortcuts、Spotlight、健康诊断
-   ├── native/ScreenCapture.swift     按需窗口/显示器截图（JPEG/PNG 缩放编码）
-   └── native/SelfTest.swift          115+ 项无头 CI 安全的原生自检（--self-test）
+   ├── native/Core.swift              高速 UTF-8 JSON 编码、TCC 权限缓存、零睡眠 RunLoop、AX 基础原语
+   ├── native/AppWindow.swift         proc_listallpids 增量进程注册表、多屏窗口分屏、AXMenu 菜单点击
+   ├── native/SkyLight.swift          SLEventPostToPid、无抬升焦点切换、窗口坐标盖章、极速远程 XPC 路由
+   ├── native/Input.swift             缓存式 UCKeyTranslate 布局、UTF-16 分块输入、前台 HID 与后台投递
+   ├── native/AXTree.swift            4 线程并发层级 BFS、谓词下推、AXVisibleRows 优先遍历与防过期快照
+   ├── native/SystemAndCapture.swift  进程内零落盘截屏（CG + ScreenCaptureKit）、应用/偏好/快捷指令/诊断
+   ├── native/SelfTest.swift          128 项无头 CI 安全的原生自检（--self-test）
+   └── native/main.swift              缓冲 C getline NDJSON 主循环 + 每请求 autoreleasepool + 原生批量执行
 ```
 
 ---
@@ -63,7 +64,7 @@ bin/antigravity-macos-driver  （由模块化 native/*.swift 编译生成）
 
 | 能力维度 | Antigravity macOS Control | AppleScript / `osascript` | 纯截图 + 视觉模型（VLM） | 前台 HID 模拟（`pyautogui` / `cliclick`） |
 | --- | --- | --- | --- | --- |
-| **执行延迟** | **2–36 ms**（常驻原生引擎） | 每次子进程 250–900 ms | 1,500–4,000+ ms（截图 + 识图） | 15–120 ms |
+| **执行延迟** | **0.2–3 ms**（常驻原生引擎） | 每次子进程 250–900 ms | 1,500–4,000+ ms（截图 + 识图） | 15–120 ms |
 | **不抢用户物理鼠标** | **支持**（SkyLight 后台投递 + `preserve_cursor`） | 部分支持（点击仍会移动鼠标） | 不支持 | 不支持 |
 | **后台无抢焦操控窗口** | **支持**（无抬升焦点 + 同应用多窗口安全切换） | 能力有限 | 不支持 | 不支持 |
 | **远程 XPC 面板（`NSOpenPanel` / `AXSheet`）** | **自动识别并路由** | 极不稳定 | 坐标脆弱 | 必须抢占前台 |
@@ -80,14 +81,16 @@ bin/antigravity-macos-driver  （由模块化 native/*.swift 编译生成）
 
 | 操作 | 中位数延迟 | 最低延迟 | 说明 |
 | --- | ---: | ---: | --- |
-| `macos_control({ action: "screen.info" })` | **2.01 ms** | 1.66 ms | 显示器列表、可用区域与光标位置 |
-| `macos_control({ action: "clipboard.get" })` | **2.77 ms** | 1.83 ms | 原生 `NSPasteboard` 读取 |
-| `macos_control({ action: "app.frontmost" })` | **3.00 ms** | 2.65 ms | RunLoop 实时刷新的 `NSWorkspace` 前台应用 |
-| `macos_inspect({ mode: "ax_windows", bundle_id: "com.apple.finder" })` | **19.81 ms** | 10.47 ms | 批量 AX 窗口标题、几何与 `window_id` |
-| `macos_control({ action: "batch", ops: [4 项操作] })` | **34.65 ms** | 19.70 ms | 单次往返执行 `screen` + `frontmost` + `apps` + `windows` |
-| `macos_inspect({ mode: "desktop_state" })` | **36.42 ms** | 32.75 ms | 单次调用获取完整桌面全局状态 |
-| `macos_inspect({ mode: "find_elements", role: "AXButton" })` | **129.65 ms** | 115.85 ms | 实机深层桌面 / Electron 窗口按钮检索 |
-| `macos_inspect({ mode: "window_state", interactive_only: true, compact: true })` | **164.02 ms** | 150.92 ms | 30 层深度遍历 + 精简输出 |
+| `driver.request("ping")` | **0.04 ms** | 0.03 ms | 常驻 NDJSON 往返（驱动内仅 `0.011 ms`） |
+| `macos_control({ action: "clipboard.get" })` | **0.20 ms** | 0.08 ms | 原生 `NSPasteboard` 读取 |
+| `macos_control({ action: "screen.info" })` | **0.27 ms** | 0.17 ms | 显示器列表、可用区域与光标位置 |
+| `macos_control({ action: "app.frontmost" })` | **0.28 ms** | 0.11 ms | 零睡眠 RunLoop 实时刷新的前台应用 |
+| `driver.request("app.list")` | **0.31 ms** | 0.19 ms | `proc_listallpids` 增量同步 + 进程元数据缓存 |
+| `macos_inspect({ mode: "ax_windows", bundle_id: "com.apple.finder" })` | **2.04 ms** | 1.61 ms | 批量 AX 窗口标题、几何与 `window_id` |
+| `macos_inspect({ mode: "desktop_state" })` | **2.11 ms** | 1.55 ms | 单次调用获取完整桌面全局状态（4 合 1） |
+| `macos_inspect({ mode: "find_elements", role: "AXButton" })` | **75.01 ms** | 69.28 ms | 投影下推 + 4 线程并发 BFS 检索 Electron 窗口按钮 |
+| `macos_inspect({ mode: "window_state", interactive_only: true, compact: true })` | **163.06 ms** | 129.02 ms | 30 层深度遍历 + 精简输出（实机 Electron 窗口） |
+| `macos_inspect({ mode: "screenshot", max_width: 1280 })` | **104–186 ms** | 83.97 ms | 进程内零落盘 CG / ScreenCaptureKit 截图 + JPEG 编码 |
 
 > 提示：传入 `root_token` 对弹窗、`AXSheet` 或侧边栏做局部扫描时，通常可在 `< 20 ms` 内返回，且不会使父窗口快照过期。
 
@@ -111,7 +114,7 @@ cd antigravity-macos-control
 
 `install.sh` 会自动完成：
 1. 编译 `native/*.swift` 为 `bin/antigravity-macos-driver` 并完成本地签名。
-2. 运行全部 `126` 项原生 `--self-test` 自检。
+2. 运行全部 `128` 项原生 `--self-test` 自检。
 3. 将仓库软链接至 `~/.gemini/config/plugins/antigravity-macos-control`（Antigravity 会自动发现并加载，无需手改 `config.json`）。
 4. 运行 `node scripts/doctor.mjs` 检查 MCP 握手、原生驱动与系统权限。
 

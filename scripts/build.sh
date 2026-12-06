@@ -26,6 +26,7 @@ swiftc -swift-version 5 -O -whole-module-optimization \
   -framework CoreGraphics \
   -framework ImageIO \
   -framework UniformTypeIdentifiers \
+  -framework ScreenCaptureKit \
   -o "$TMP_BIN" \
   "$ROOT/native/"*.swift
 

@@ -158,6 +158,14 @@ describe('protocol, request mapping, and built-in fallback', () => {
       assert.equal(buildBuiltinFallbackPlan({ action: 'app.quit', app: 'Safari', force: true }), null)
       assert.equal(buildBuiltinFallbackPlan({ action: 'batch', ops: [] }), null)
       assert.equal(buildBuiltinFallbackPlan({ action: 'browser.open', url: '-a' }), null)
+      // Leading-dash CLI flag-injection guards on all stock macOS binary fallbacks
+      assert.equal(buildBuiltinFallbackPlan({ action: 'app.open', app: '-R' }), null)
+      assert.equal(buildBuiltinFallbackPlan({ action: 'app.open', app_path: '-a' }), null)
+      assert.equal(buildBuiltinFallbackPlan({ action: 'app.open', bundle_id: '--args' }), null)
+      assert.equal(buildBuiltinFallbackPlan({ action: 'settings.read', domain: '-globalDomain', key: 'k' }), null)
+      assert.equal(buildBuiltinFallbackPlan({ action: 'settings.write', domain: 'd', key: '-flag', value: '1' }), null)
+      assert.equal(buildBuiltinFallbackPlan({ action: 'settings.delete', domain: '-d', key: 'k' }), null)
+      assert.equal(buildBuiltinFallbackPlan({ action: 'shortcut.run', name: '--help' }), null)
       assert.equal(buildBuiltinFallbackPlan({ action: 'settings.write', domain: 'd', key: 'k', value: '1', value_type: 'int' }).bin, '/usr/bin/defaults')
       assert.deepEqual(
         buildBuiltinFallbackPlan({ action: 'settings.write', domain: 'd', key: 'k', value: '1', value_type: 'bool' }).argv,
