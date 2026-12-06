@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    name: macOS Build & Test
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check JS/shell syntax & JSON manifests
+        run: |
+          for f in server/*.mjs scripts/*.mjs tests/*.mjs; do
+            node --check "$f"
+          done
+          for f in scripts/*.sh; do
+            /bin/bash -n "$f"
+          done
+          node -e 'JSON.parse(require("fs").readFileSync("plugin.json","utf8")); JSON.parse(require("fs").readFileSync("mcp_config.json","utf8")); JSON.parse(require("fs").readFileSync("package.json","utf8"));'
+
+      - name: Build unified native Swift driver
+        run: /bin/bash scripts/build.sh
+
+      - name: Run native Swift self-tests
+        run: ./bin/antigravity-macos-driver --self-test
+
+      - name: Run unit, memory, protocol & MCP server tests
+        run: npm run test:unit
+
+      - name: Run CI doctor & MCP stdio smoke check
+        run: node scripts/doctor.mjs --ci --json

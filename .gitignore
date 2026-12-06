@@ -1,0 +1,15 @@
+# Compiled native Swift binaries (built locally via scripts/build.sh)
+bin/*
+!bin/.gitkeep
+
+# Dependencies & test artifacts
+node_modules/
+coverage/
+*.log
+*.tmp
+*.tmp.*
+
+# macOS metadata
+.DS_Store
+.AppleDouble
+.LSOverride

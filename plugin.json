@@ -1,0 +1,18 @@
+{
+  "name": "antigravity-macos-control",
+  "displayName": "Antigravity macOS Control",
+  "version": "1.0.0",
+  "description": "Standalone, self-contained macOS desktop control & background Accessibility automation for Antigravity: single native Swift engine with SkyLight zero-hijack background input, batched AX tree snapshots, stale-protected element tokens, deterministic waits, built-in fallbacks, and unified persistent memory.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "kusesad-1122",
+    "url": "https://github.com/kusesad-1122"
+  },
+  "homepage": "https://github.com/kusesad-1122/antigravity-macos-control",
+  "repository": "https://github.com/kusesad-1122/antigravity-macos-control",
+  "suggestedPrompts": [
+    "Check Antigravity macOS Control health, permissions, displays, and remembered targets",
+    "Inspect a background window's Accessibility tree and click or edit a control without stealing focus or moving my cursor",
+    "Tile my browser to the left half and terminal to the right half in a single batch"
+  ]
+}

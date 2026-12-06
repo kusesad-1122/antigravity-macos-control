@@ -1,0 +1,31 @@
+{
+  "name": "antigravity-macos-control",
+  "version": "1.0.0",
+  "description": "Standalone, self-contained macOS desktop control & background Accessibility automation plugin for Antigravity.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/kusesad-1122/antigravity-macos-control#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kusesad-1122/antigravity-macos-control.git"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "os": [
+    "darwin"
+  ],
+  "scripts": {
+    "build": "/bin/bash scripts/build.sh",
+    "install:plugin": "/bin/bash scripts/install.sh",
+    "uninstall:plugin": "/bin/bash scripts/uninstall.sh",
+    "doctor": "node scripts/doctor.mjs doctor",
+    "self-test": "./bin/antigravity-macos-driver --self-test",
+    "test:unit": "node --test tests/protocol.test.mjs tests/memory.test.mjs tests/mcp-server.test.mjs",
+    "test:live": "node --test tests/live-integration.test.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "tool-loading:eager": "node scripts/doctor.mjs tool-loading eager",
+    "tool-loading:core-eager": "node scripts/doctor.mjs tool-loading core-eager",
+    "tool-loading:lazy": "node scripts/doctor.mjs tool-loading lazy"
+  }
+}

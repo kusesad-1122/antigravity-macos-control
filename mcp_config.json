@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "control": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server/mcp-server.mjs"
+      ],
+      "timeoutSeconds": 60,
+      "tools": {
+        "macos_control": {
+          "eager": true
+        },
+        "macos_inspect": {
+          "eager": true
+        },
+        "macos_element": {
+          "eager": true
+        }
+      }
+    }
+  }
+}
