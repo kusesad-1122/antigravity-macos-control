@@ -17,8 +17,9 @@ export const ACTIONS = [
   'browser.open', 'spotlight', 'clipboard.get', 'clipboard.set',
   'settings.read', 'settings.write', 'settings.delete',
   'menu.click', 'shortcut.list', 'shortcut.run',
-  'screen.info', 'ax.info', 'ax.prompt', 'sleep', 'batch', 'engine.doctor',
+  'screen.info', 'ax.info', 'ax.prompt', 'sleep', 'batch', 'quick', 'engine.doctor',
   'memory.list', 'memory.forget', 'memory.clear',
+  'workflow.list', 'workflow.save', 'workflow.replay',
 ]
 
 export const WINDOW_ACTIONS = ['left-half', 'right-half', 'top-half', 'bottom-half', 'maximize', 'center', 'fullscreen']

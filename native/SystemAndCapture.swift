@@ -26,6 +26,7 @@ func handleAppOpen(_ args: [String: Any]) throws -> [String: Any] {
     let st = box.get()
     if let e = st.err { throw DriverError("APP_LAUNCH_FAILED", "launch failed for \(url.path): \(e.localizedDescription)") }
     guard let app = st.app else { throw DriverError("APP_LAUNCH_FAILED", "timed out waiting for \(url.path) to launch") }
+    LiveAppRegistry.shared.invalidateSyncCache(); invalidateSkyLightTargetCache()
     var info = appInfoDict(app); info["launched"] = true
     return ["method": "nsWorkspace.openApplication", "result": info]
 }
@@ -35,12 +36,14 @@ func handleAppActivate(_ args: [String: Any]) throws -> [String: Any] {
     let ok: Bool
     if #available(macOS 14.0, *) { ok = app.activate(options: [.activateAllWindows]) }
     else { ok = app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps]) }
+    invalidateSkyLightTargetCache()
     var info = appInfoDict(app); info["activated"] = ok
     return ["method": "nsRunningApplication.activate", "result": info]
 }
 
 func handleAppQuit(_ args: [String: Any]) throws -> [String: Any] {
     let (app, _) = try resolveApp(args), forced = boolVal(args["force"], default: false)
+    LiveAppRegistry.shared.invalidateSyncCache(); invalidateSkyLightTargetCache()
     var info = appInfoDict(app); info["quit"] = forced ? app.forceTerminate() : app.terminate()
     return ["method": forced ? "nsRunningApplication.forceTerminate" : "nsRunningApplication.terminate", "result": info]
 }
@@ -161,7 +164,8 @@ private func baseDiagnostics(forceRefreshTCC: Bool) -> [String: Any] {
         "screen_capture_access": cachedScreenCaptureAccess(forceRefresh: forceRefreshTCC),
         "window_id_spi": axGetWindowFn != nil, "skylight_post_spi": sl.isPostAvailable,
         "skylight_focus_spi": sl.isFocusWithoutRaiseAvailable, "skylight_auth_spi": sl.isAuthAvailable,
-        "windowserver_connection_invalid": sl.windowServerConnectionInvalid, "active_snapshots": activeSnapshotCount()
+        "windowserver_connection_invalid": sl.windowServerConnectionInvalid, "active_snapshots": activeSnapshotCount(),
+        "virtual_cursor": VirtualCursorController.shared.statusDict()
     ]
 }
 
@@ -196,7 +200,7 @@ private func captureInProcess(windowId: Int?, displayIndex: Int?, maxWidth: Int)
     if #available(macOS 14.0, *) {
         let contentBox = SyncBox<SCShareableContent?>(nil), sem = DispatchSemaphore(value: 0)
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: windowId == nil) { c, _ in contentBox.set(c); sem.signal() }
-        guard sem.wait(timeout: .now() + 3.0) == .success, let content = contentBox.get() else { return nil }
+        guard sem.wait(timeout: .now() + 2.5) == .success, let content = contentBox.get() else { return nil }
         let filter: SCContentFilter, origW: Int, origH: Int
         if let wid = windowId, wid > 0 {
             guard let scWin = content.windows.first(where: { Int($0.windowID) == wid }) else { return nil }
@@ -210,7 +214,7 @@ private func captureInProcess(windowId: Int?, displayIndex: Int?, maxWidth: Int)
         cfg.scalesToFit = true; cfg.showsCursor = false; cfg.ignoreShadowsSingleWindow = true
         let imgBox = SyncBox<CGImage?>(nil), capSem = DispatchSemaphore(value: 0)
         SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) { cg, _ in imgBox.set(cg); capSem.signal() }
-        if capSem.wait(timeout: .now() + 5.0) == .success, let cg = imgBox.get() { return (cg, origW, origH) }
+        if capSem.wait(timeout: .now() + 3.5) == .success, let cg = imgBox.get() { return (cg, origW, origH) }
     }
     return nil
 }
@@ -256,7 +260,11 @@ func captureImage(windowId: Int?, displayIndex: Int?, maxWidth: Int, format: Str
     return ["mime_type": useJpeg ? "image/jpeg" : "image/png", "data_base64": data.base64EncodedString(), "bytes": data.count, "width": finalW, "height": finalH, "original_width": origW, "original_height": origH]
 }
 
-func handleCaptureCommand(_ args: [String: Any]) throws -> [String: Any] {
+struct CaptureTargetPlan {
+    let windowId: Int?, displayIndex: Int?, maxWidth: Int, format: String, quality: Double, logicalBounds: CGRect?
+}
+
+func resolveCaptureTargetPlan(_ args: [String: Any]) throws -> CaptureTargetPlan {
     let maxW = max(320, min(2560, intVal(args["max_width"], default: 1280))), fmt = strVal(args["format"]) ?? "jpeg"
     let quality = numVal(args["quality"], default: 0.8), displayIndex = optInt(args["display"])
     var targetWid = optInt(args["window_id"]), logicalBounds: CGRect? = nil
@@ -274,8 +282,16 @@ func handleCaptureCommand(_ args: [String: Any]) throws -> [String: Any] {
     } else {
         logicalBounds = try displayBoundsFor(index: displayIndex)
     }
-    var cap = try captureImage(windowId: targetWid, displayIndex: displayIndex, maxWidth: maxW, format: fmt, quality: quality)
-    if let wid = targetWid { cap["window_id"] = wid }
-    if let lb = logicalBounds { cap["logical_bounds"] = rectDict(lb) }
-    return ["method": targetWid != nil ? "screencapture.window" : "screencapture.display", "result": cap]
+    return CaptureTargetPlan(windowId: targetWid, displayIndex: displayIndex, maxWidth: maxW, format: fmt, quality: quality, logicalBounds: logicalBounds)
+}
+
+func executeCapturePlan(_ plan: CaptureTargetPlan) throws -> [String: Any] {
+    var cap = try captureImage(windowId: plan.windowId, displayIndex: plan.displayIndex, maxWidth: plan.maxWidth, format: plan.format, quality: plan.quality)
+    if let wid = plan.windowId { cap["window_id"] = wid }
+    if let lb = plan.logicalBounds { cap["logical_bounds"] = rectDict(lb) }
+    return ["method": plan.windowId != nil ? "screencapture.window" : "screencapture.display", "result": cap]
+}
+
+func handleCaptureCommand(_ args: [String: Any]) throws -> [String: Any] {
+    try executeCapturePlan(try resolveCaptureTargetPlan(args))
 }

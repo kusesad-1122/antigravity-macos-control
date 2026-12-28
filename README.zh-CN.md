@@ -54,7 +54,8 @@ bin/antigravity-macos-driver  （由模块化 native/*.swift 编译生成）
    ├── native/Input.swift             缓存式 UCKeyTranslate 布局、UTF-16 分块输入、前台 HID 与后台投递
    ├── native/AXTree.swift            4 线程并发层级 BFS、谓词下推、AXVisibleRows 优先遍历与防过期快照
    ├── native/SystemAndCapture.swift  进程内零落盘截屏（CG + ScreenCaptureKit）、应用/偏好/快捷指令/诊断
-   ├── native/SelfTest.swift          128 项无头 CI 安全的原生自检（--self-test）
+   ├── native/Overlay.swift           无焦点穿透式动画虚拟光标与可选脉冲环覆盖层
+   ├── native/SelfTest.swift          148 项无头 CI 安全的原生自检（--self-test）
    └── native/main.swift              缓冲 C getline NDJSON 主循环 + 每请求 autoreleasepool + 原生批量执行
 ```
 
@@ -114,7 +115,7 @@ cd antigravity-macos-control
 
 `install.sh` 会自动完成：
 1. 编译 `native/*.swift` 为 `bin/antigravity-macos-driver` 并完成本地签名。
-2. 运行全部 `128` 项原生 `--self-test` 自检。
+2. 运行全部 `148` 项原生 `--self-test` 自检。
 3. 将仓库软链接至 `~/.gemini/config/plugins/antigravity-macos-control`（Antigravity 会自动发现并加载，无需手改 `config.json`）。
 4. 运行 `node scripts/doctor.mjs` 检查 MCP 握手、原生驱动与系统权限。
 
@@ -157,8 +158,9 @@ cd antigravity-macos-control
 - **不抢鼠标的后台模式**：对 `mouse.click` / `mouse.move` / `mouse.drag` / `mouse.scroll` / `key.press` / `key.down` / `key.up` / `text.type` / `text.set` 传入 `background: true` 或目标标识（`app`、`bundle_id`、`pid`、`window_id`、`window_title`、`window_index`）时，自动通过 SkyLight 直接投递到目标窗口，**物理鼠标 0 像素移动、不抢前台焦点**，并自动识别路由 `NSOpenPanel`/`NSSavePanel` 等远程 XPC 面板。
 - **前台光标恢复保护**：前台全局 HID 鼠标操作及前台 `batch` 支持 `preserve_cursor: true`，执行完毕后自动恢复用户原光标位置。
 - **应用与窗口**：`app.open`、`app.activate`、`app.quit`（强制显式指定目标，绝不隐式关闭当前前台应用）、`app.list`、`app.frontmost`、`window.list`、`window.list.ax`、`window.action`（`left-half`、`right-half`、`top-half`、`bottom-half`、`maximize`、`center`、`fullscreen`）、`window.move`、`window.resize`。
-- **系统能力**：`browser.open`、`spotlight`、`clipboard.get`、`clipboard.set`、`settings.read`/`write`/`delete`（`CFPreferences`）、`menu.click`、`shortcut.list`、`shortcut.run`、`screen.info`、`ax.info`、`ax.prompt`、`sleep`、`batch`、`engine.doctor`。
-- **持久化记忆**：`memory.list`、`memory.forget`、`memory.clear`。
+- **系统能力**：`browser.open`、`spotlight`、`clipboard.get`、`clipboard.set`、`settings.read`/`write`/`delete`（`CFPreferences`）、`menu.click`、`shortcut.list`、`shortcut.run`、`screen.info`、`ax.info`、`ax.prompt`、`sleep`、**`quick`**（零开销中英文确定性短指令，支持重复滚动与危险组合键拦截）、**`batch`**（支持 `element`/`element.<act>` + `"$last"` 令牌串联、`quick` 与 `sleep`）、`engine.doctor`。
+- **操作即观察与虚拟光标**：支持 `return_state: "focused" | "compact" | "diff"`（可配 `settle_ms`）在同一次调用中直接返回动作后的 UI 变化，支持可选 `indicator: true` 脉冲环；默认开启穿透式动画虚拟光标（设 `ANTIGRAVITY_MACOS_VIRTUAL_CURSOR=0` 可关闭）。
+- **持久化记忆与工作流**：`memory.list`、`memory.forget`、`memory.clear`、**`workflow.list`**、**`workflow.save`**、**`workflow.replay`**（基于实时 `locator` 回放，支持弹窗动画重试）。
 - **内置系统降级**：传入 `degrade: true` 可在原生引擎失败时自动回退到 macOS 内置工具（`osascript`/`open`/`pbcopy`/`defaults`/`shortcuts`）。
 
 ```json
@@ -186,7 +188,7 @@ cd antigravity-macos-control
 
 ### 3. `macos_element`（默认 eager 加载）
 
-基于 `element_token`（如 `s1:e12`）的后台元素级交互：
+基于 `element_token`（如 `s1:e12`）**或实时 `locator`**（`{ role, title, label, description, identifier, subrole, query, depth }` + 目标，免前置快照、焦点元素 `<1 ms` 直达）的后台元素级交互：
 
 - **原生 AX 动作**：`press`、`set_value`（支持 `append` 与回读校验）、`focus`、`show_menu`、`confirm`、`cancel`、`increment`、`decrement`、`scroll_into_view`、`open`、`pick`、`raise`、`custom`、`read`。
 - **后台 SkyLight 手势**：`hover`（`AXShowAlternateUI` + 后台 `mouseMoved`）、`double_click`、`scroll`（`dy`、`dx`）。
@@ -237,8 +239,8 @@ npm run tool-loading:lazy         # 4 个工具全部按需 lazy 加载
 
 ```bash
 npm run build         # 编译 native/*.swift -> bin/antigravity-macos-driver
-npm run self-test     # 运行 115+ 项原生 Swift 自检（无需 TCC 权限）
-npm run test:unit     # 运行协议、记忆与 MCP 服务端单元测试（适用于无头 CI）
+npm run self-test     # 运行 148 项原生 Swift 自检（无需 TCC 权限）
+npm run test:unit     # 运行协议、记忆、fast-path 与 MCP 服务端单元测试（适用于无头 CI）
 npm test              # 运行全量测试（含真实 macOS 后台窗口、XPC 面板与大表格实机集成测试）
 npm run doctor        # 检查原生驱动、权限、SkyLight SPI 与 MCP 握手
 ```

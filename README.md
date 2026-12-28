@@ -54,7 +54,8 @@ bin/antigravity-macos-driver  (Compiled from modular native/*.swift)
    ├── native/Input.swift             Cached UCKeyTranslate layouts, chunked Unicode typing, HID + background input
    ├── native/AXTree.swift            4-worker concurrent BFS, projection pushdown, AXVisibleRows-first, snapshot store
    ├── native/SystemAndCapture.swift  In-process window/display capture (CG + SCKit), apps, CFPreferences, Shortcuts
-   ├── native/SelfTest.swift          128+ headless-safe native self-tests (--self-test)
+   ├── native/Overlay.swift           Click-through floating virtual cursor & optional pulse ring overlay
+   ├── native/SelfTest.swift          148 headless-safe native self-tests (--self-test)
    └── native/main.swift              Buffered C getline NDJSON loop + per-request autoreleasepool + native batch
 ```
 
@@ -114,7 +115,7 @@ cd antigravity-macos-control
 
 What `install.sh` does:
 1. Compiles `native/*.swift` into `bin/antigravity-macos-driver` (with ad-hoc `codesign`).
-2. Runs all `128` native `--self-test` checks.
+2. Runs all `148` native `--self-test` checks.
 3. Symlinks this repository into `~/.gemini/config/plugins/antigravity-macos-control` (auto-discovered by Antigravity without touching `config.json`).
 4. Runs `node scripts/doctor.mjs` to verify MCP handshake, native driver health, and macOS permissions.
 
@@ -157,8 +158,9 @@ Direct macOS actions + non-hijacking SkyLight background input + batching + unif
 - **Non-hijacking background input**: Pass `background: true` OR any target (`app`, `bundle_id`, `pid`, `window_id`, `window_title`, `window_index`) on `mouse.click`, `mouse.move`, `mouse.drag`, `mouse.scroll`, `key.press`, `key.down`, `key.up`, `text.type`, or `text.set`. Events are delivered straight to the target window via SkyLight without moving the physical cursor or stealing focus (including remote XPC `NSOpenPanel`/`NSSavePanel` dialogs).
 - **Foreground cursor preservation**: Pass `preserve_cursor: true` on foreground global HID `mouse.click` / `mouse.drag` / `mouse.scroll` (or foreground `batch`) to snap the cursor back immediately afterward.
 - **Apps & Windows**: `app.open`, `app.activate`, `app.quit` (explicit target required — never closes the frontmost app implicitly), `app.list`, `app.frontmost`, `window.list`, `window.list.ax`, `window.action` (`left-half`, `right-half`, `top-half`, `bottom-half`, `maximize`, `center`, `fullscreen`), `window.move`, `window.resize`.
-- **System & Productivity**: `browser.open`, `spotlight`, `clipboard.get`, `clipboard.set`, `settings.read`/`write`/`delete` (`CFPreferences`), `menu.click`, `shortcut.list`, `shortcut.run`, `screen.info`, `ax.info`, `ax.prompt`, `sleep`, `batch`, `engine.doctor`.
-- **Memory**: `memory.list`, `memory.forget`, `memory.clear`.
+- **System & Productivity**: `browser.open`, `spotlight`, `clipboard.get`, `clipboard.set`, `settings.read`/`write`/`delete` (`CFPreferences`), `menu.click`, `shortcut.list`, `shortcut.run`, `screen.info`, `ax.info`, `ax.prompt`, `sleep`, **`quick`** (zero-overhead deterministic English/Chinese short commands with recent-scroll repeat and dangerous-chord guards), **`batch`** (supports `element`/`element.<act>` with `"$last"` token chaining, `quick`, and `sleep`), `engine.doctor`.
+- **Fast act + observe & visual cursor**: Pass `return_state: "focused" | "compact" | "diff"` (with optional `settle_ms`) to inspect post-action UI changes in the same round trip, and `indicator: true` for an optional pulse ring (animated click-through virtual cursor is on by default; disable with `ANTIGRAVITY_MACOS_VIRTUAL_CURSOR=0`).
+- **Memory & Workflows**: `memory.list`, `memory.forget`, `memory.clear`, **`workflow.list`**, **`workflow.save`**, **`workflow.replay`** (live `locator` replay with transient dialog retry).
 - **Built-in Fallback**: Pass `degrade: true` to fall back to stock macOS utilities (`osascript`/`open`/`pbcopy`/`defaults`/`shortcuts`) if the native path fails.
 
 ```json
@@ -195,7 +197,7 @@ Zero-focus-steal observation:
 
 ### 3. `macos_element` (eager by default)
 
-Background element-grounded interaction on an `element_token` (`s1:e12`):
+Background element-grounded interaction on an `element_token` (`s1:e12`) **or direct live `locator`** (`{ role, title, label, description, identifier, subrole, query, depth }` + target — 1 round trip with zero prior snapshot and a `<1 ms` focused-element fast path):
 
 - **AX actions**: `press`, `set_value` (with `append` + readback verification), `focus`, `show_menu`, `confirm`, `cancel`, `increment`, `decrement`, `scroll_into_view`, `open`, `pick`, `raise`, `custom`, `read`.
 - **Background SkyLight gestures**: `hover` (`AXShowAlternateUI` + background `mouseMoved`), `double_click`, `scroll` (`dy`, `dx`).
@@ -255,8 +257,8 @@ npm run tool-loading:lazy         # All 4 tools lazy-loaded on demand
 
 ```bash
 npm run build         # Compile native/*.swift -> bin/antigravity-macos-driver
-npm run self-test     # Run 115+ native Swift self-tests (no TCC required)
-npm run test:unit     # Run protocol, memory, and MCP server unit tests (CI-safe)
+npm run self-test     # Run 148 native Swift self-tests (no TCC required)
+npm run test:unit     # Run protocol, memory, fast-path, and MCP server unit tests (CI-safe)
 npm test              # Run full suite including real macOS live integration tests
 npm run doctor        # Health check, permissions, SkyLight SPI, MCP smoke test
 ```
@@ -277,7 +279,8 @@ antigravity-macos-control/
 │   ├── Input.swift                       # Cached UCKeyTranslate layouts, HID + SkyLight background input
 │   ├── AXTree.swift                      # 4-worker concurrent BFS, projection pushdown, snapshot store
 │   ├── SystemAndCapture.swift            # In-process CG/ScreenCaptureKit capture, apps, CFPreferences, Shortcuts
-│   ├── SelfTest.swift                    # 128 headless-safe native self-tests
+│   ├── Overlay.swift                     # Click-through virtual cursor & optional pulse ring overlay
+│   ├── SelfTest.swift                    # 148 headless-safe native self-tests
 │   └── main.swift                        # Buffered C getline NDJSON loop + autoreleasepool + native batch
 ├── scripts/
 │   ├── build.sh                          # Compile + ad-hoc codesign native driver
@@ -291,6 +294,7 @@ antigravity-macos-control/
 │   ├── driver-client.mjs                 # Persistent stdio NDJSON driver client
 │   ├── memory-store.mjs                  # Unified 0600 atomic memory store
 │   ├── fallback.mjs                      # Built-in stock macOS CLI fallback (degrade: true)
+│   ├── fast-path.mjs                     # Bilingual quick grammar, AX diff & dangerous-chord guards
 │   └── format.mjs                        # Token-efficient rendering & JSON-preserving trimmer
 ├── skills/antigravity-macos-control/
 │   └── SKILL.md                          # Built-in Antigravity agent skill instructions
@@ -298,6 +302,7 @@ antigravity-macos-control/
 │   ├── protocol.test.mjs                 # Action mapping, validation & built-in fallback tests
 │   ├── memory.test.mjs                   # Unified memory, sanitization & workflow episode tests
 │   ├── mcp-server.test.mjs               # MCP framing, orchestration, trimming & self-test checks
+│   ├── fast-path.test.mjs                # Quick grammar, AX diff, locator, workflow & indicator tests
 │   └── live-integration.test.mjs         # Live macOS SkyLight, AX, remote XPC & table tests
 ├── mcp_config.json
 ├── package.json

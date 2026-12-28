@@ -130,12 +130,21 @@ final class SkyLightBridge {
         }
     }
 
+    private var lastBgFocusKey: (pid: pid_t, wid: Int, makeKey: Bool, atUs: UInt64)? = nil
+
+    func resetFocusCache() { lastBgFocusKey = nil }
+
+    func isRecentlyFocused(pid: pid_t, windowId: Int, makeKey: Bool, maxAgeUs: UInt64 = 1_200_000) -> Bool {
+        guard let last = lastBgFocusKey else { return false }
+        return last.pid == pid && last.wid == windowId && (!makeKey || last.makeKey) && (nowMicros() &- last.atUs) < maxAgeUs
+    }
+
     private func pollFocused(pid: pid_t, targetWid: Int, budgetMs: Int) -> Bool {
         let dl = nowMicros() &+ UInt64(max(20, budgetMs)) * 1000
         while true {
             if let now = axFocusedWindowInfo(pid: pid), isWindowFocusedOrSheet(focusedWid: now.wid, focusedRootWid: now.rootWid, targetWid: targetWid) { return true }
             if nowMicros() >= dl { return false }
-            usleep(12_000)
+            usleep(4_000)
         }
     }
 
@@ -152,28 +161,37 @@ final class SkyLightBridge {
         let alreadyFocused = cur != nil && isWindowFocusedOrSheet(focusedWid: cur?.wid, focusedRootWid: cur?.rootWid, targetWid: windowId)
 
         guard let psn = getProcessPSN(windowId: windowId, pid: pid), postEventRecordToFn != nil else {
-            if makeKey && !alreadyFocused { _ = axSetFocusedWindow(pid: pid, windowId: windowId); _ = pollFocused(pid: pid, targetWid: windowId, budgetMs: 160) }
+            if makeKey && !alreadyFocused { _ = axSetFocusedWindow(pid: pid, windowId: windowId); _ = pollFocused(pid: pid, targetWid: windowId, budgetMs: 140) }
             if makeKey && strictKey { try checkStrictKey(pid: pid, windowId: windowId) }
             return false
         }
         if !makeKey {
-            if let c = cur, !alreadyFocused { _ = postFocus(psn: psn, wid: c.wid, dir: 0x02); usleep(20_000) }
-            return postFocus(psn: psn, wid: windowId, dir: 0x01)
+            if let c = cur, !alreadyFocused { _ = postFocus(psn: psn, wid: c.wid, dir: 0x02); usleep(10_000) }
+            let ok = postFocus(psn: psn, wid: windowId, dir: 0x01)
+            if ok { lastBgFocusKey = (pid, windowId, false, nowMicros()) }
+            return ok
         }
-        if alreadyFocused && axHasFocusedElement(pid: pid) { return appActive ? true : postFocus(psn: psn, wid: windowId, dir: 0x01) }
+        if alreadyFocused && axHasFocusedElement(pid: pid) {
+            let ok = appActive ? true : postFocus(psn: psn, wid: windowId, dir: 0x01)
+            if ok { lastBgFocusKey = (pid, windowId, true, nowMicros()) }
+            return ok
+        }
 
         var ok = true
-        if let c = cur, !alreadyFocused { ok = postFocus(psn: psn, wid: c.wid, dir: 0x02) && ok; usleep(45_000) }
-        ok = postFocus(psn: psn, wid: windowId, dir: 0x01) && ok; usleep(45_000)
+        if let c = cur, !alreadyFocused { ok = postFocus(psn: psn, wid: c.wid, dir: 0x02) && ok; usleep(18_000) }
+        ok = postFocus(psn: psn, wid: windowId, dir: 0x01) && ok; usleep(18_000)
         ok = postMakeKey(psn: psn, wid: windowId) && ok
 
         if AXIsProcessTrusted() {
-            var confirmed = pollFocused(pid: pid, targetWid: windowId, budgetMs: 200)
+            var confirmed = pollFocused(pid: pid, targetWid: windowId, budgetMs: 160)
             if !confirmed && axSetFocusedWindow(pid: pid, windowId: windowId) {
-                usleep(30_000); _ = postFocus(psn: psn, wid: windowId, dir: 0x01); _ = postMakeKey(psn: psn, wid: windowId)
-                confirmed = pollFocused(pid: pid, targetWid: windowId, budgetMs: 160)
+                usleep(15_000); _ = postFocus(psn: psn, wid: windowId, dir: 0x01); _ = postMakeKey(psn: psn, wid: windowId)
+                confirmed = pollFocused(pid: pid, targetWid: windowId, budgetMs: 140)
             }
             if strictKey && !confirmed { try checkStrictKey(pid: pid, windowId: windowId) }
+            if confirmed { lastBgFocusKey = (pid, windowId, true, nowMicros()) }
+        } else if ok {
+            lastBgFocusKey = (pid, windowId, true, nowMicros())
         }
         return ok
     }
@@ -227,13 +245,27 @@ func attachTargetMetadata(_ target: BackgroundTarget, into res: inout [String: A
 
 struct RemoteXPCWindowEntry { let wid: Int, ownerPid: pid_t, ownerName: String, bundleId: String, bounds: CGRect }
 
+private var cachedXpcWindows: (entries: [RemoteXPCWindowEntry], atUs: UInt64)? = nil
+
 func remoteXPCWindows(excluding hostPid: pid_t) -> [RemoteXPCWindowEntry] {
-    let xpcApps = LiveAppRegistry.shared.liveRemoteXPCPids(excluding: hostPid)
-    guard !xpcApps.isEmpty else { return [] }
-    return scanCGWindows([.optionAll, .excludeDesktopElements]).compactMap { w in
-        guard w.layer >= 0 && w.layer <= 110, w.alpha > 0.01, let info = xpcApps[w.ownerPid], let r = w.bounds, r.width >= 2 && r.height >= 2 else { return nil }
-        return RemoteXPCWindowEntry(wid: w.wid, ownerPid: w.ownerPid, ownerName: info.name.isEmpty ? w.ownerName : info.name, bundleId: info.bundleId, bounds: r)
+    let now = nowMicros()
+    let entries: [RemoteXPCWindowEntry]
+    if let hit = cachedXpcWindows, (now &- hit.atUs) < 350_000 {
+        entries = hit.entries
+    } else {
+        let xpcApps = LiveAppRegistry.shared.liveRemoteXPCPids(excluding: -1)
+        if xpcApps.isEmpty {
+            entries = []
+        } else {
+            entries = scanCGWindows([.optionAll, .excludeDesktopElements]).compactMap { w in
+                guard w.layer >= 0 && w.layer <= 110, w.alpha > 0.01, let info = xpcApps[w.ownerPid], let r = w.bounds, r.width >= 2 && r.height >= 2 else { return nil }
+                return RemoteXPCWindowEntry(wid: w.wid, ownerPid: w.ownerPid, ownerName: info.name.isEmpty ? w.ownerName : info.name, bundleId: info.bundleId, bounds: r)
+            }
+        }
+        cachedXpcWindows = (entries, now)
     }
+    if entries.isEmpty { return [] }
+    return entries.filter { $0.ownerPid != hostPid }
 }
 
 func detectRemoteXPCForElement(_ el: AXUIElement, hostPid: pid_t, hostWid: Int?, xpcWins: [RemoteXPCWindowEntry]) -> (pid: pid_t, wid: Int?)? {
@@ -360,11 +392,32 @@ func firstCGWindowForPid(_ pid: pid_t) -> (wid: Int, bounds: CGRect)? {
     return nil
 }
 
+// MARK: - Short-TTL Background Target Cache
+
+private var cachedBgTarget: (key: String, target: BackgroundTarget, atUs: UInt64)? = nil
+
+func invalidateSkyLightTargetCache() {
+    cachedBgTarget = nil
+    cachedXpcWindows = nil
+    SkyLightBridge.shared.resetFocusCache()
+}
+
 func resolveBackgroundTarget(_ args: [String: Any], hitTestPoint: CGPoint? = nil, requireWindow: Bool = false) throws -> BackgroundTarget {
     let reqWidArg = optInt(args["window_id"]), hasExplicitWindowId = (reqWidArg ?? 0) > 0
     let hasExplicitTitleOrIndex = strVal(args["window_title"]) != nil || optInt(args["window_index"]) != nil
     let hasExplicitWinSel = hasExplicitWindowId || hasExplicitTitleOrIndex
     let hasExplicitApp = optInt(args["pid"]) != nil || strVal(args["bundle_id"]) != nil || strVal(args["app"]) != nil || strVal(args["name"]) != nil || hasExplicitTitleOrIndex
+
+    // Fast path: reuse resolved target metadata briefly during rapid bursts of pointer/scroll/key events
+    // (only when no remote XPC panel exists, no title/index selector, and hitTestPoint is inside cached bounds).
+    if hasExplicitApp && !hasExplicitTitleOrIndex {
+        let key = "\(optInt(args["pid"]) ?? 0)|\(strVal(args["bundle_id"]) ?? "")|\(strVal(args["app"]) ?? strVal(args["name"]) ?? "")|\(reqWidArg ?? 0)"
+        if let hit = cachedBgTarget, hit.key == key, (nowMicros() &- hit.atUs) < 350_000,
+           (hitTestPoint == nil || (hit.target.windowBounds?.contains(hitTestPoint!) ?? false)),
+           remoteXPCWindows(excluding: hit.target.hostPid).isEmpty {
+            return hit.target
+        }
+    }
 
     if !hasExplicitWindowId && !hasExplicitApp, let pt = hitTestPoint {
         guard let hit = windowAtScreenPoint(pt) else {
@@ -377,7 +430,12 @@ func resolveBackgroundTarget(_ args: [String: Any], hitTestPoint: CGPoint? = nil
         guard appMatchesRequested(owner.app, args: args) else {
             throw DriverError("WINDOW_NOT_FOUND", "window_id \(wid) belongs to '\(m.name)' (pid \(m.pid), bundle_id '\(m.bundleId)'), which does not match the requested target", detail: ["window_id": wid, "owner_pid": Int(m.pid), "owner_app": m.name, "owner_bundle_id": m.bundleId])
         }
-        return resolveRemoteXPCIfNeeded(BackgroundTarget(pid: m.pid, appName: m.name, bundleId: m.bundleId, appPath: m.path, appActive: owner.app.isActive, windowId: wid, windowBounds: owner.bounds, hasExplicitWindowSelector: true), hitTestPoint: hitTestPoint)
+        let resolved = resolveRemoteXPCIfNeeded(BackgroundTarget(pid: m.pid, appName: m.name, bundleId: m.bundleId, appPath: m.path, appActive: owner.app.isActive, windowId: wid, windowBounds: owner.bounds, hasExplicitWindowSelector: true), hitTestPoint: hitTestPoint)
+        if !hasExplicitTitleOrIndex && resolved.remoteXpcPid == nil {
+            let key = "\(optInt(args["pid"]) ?? 0)|\(strVal(args["bundle_id"]) ?? "")|\(strVal(args["app"]) ?? strVal(args["name"]) ?? "")|\(wid)"
+            cachedBgTarget = (key, resolved, nowMicros())
+        }
+        return resolved
     }
 
     let (app, reqWid) = try resolveApp(args)
@@ -385,7 +443,7 @@ func resolveBackgroundTarget(_ args: [String: Any], hitTestPoint: CGPoint? = nil
     var resolvedWid = reqWid, resolvedBounds = reqWid.flatMap { windowOwnerApp(windowId: $0)?.bounds }
     if !hasExplicitWinSel, let pt = hitTestPoint, let hit = cgWindowForPid(m.pid, containing: pt) { resolvedWid = hit.wid; resolvedBounds = hit.bounds }
     if (resolvedWid == nil || resolvedBounds == nil || hasExplicitTitleOrIndex) && AXIsProcessTrusted() {
-        let appEl = axElementApp(m.pid, timeoutSec: 0.6)
+        let appEl = axElementApp(m.pid, timeoutSec: 0.45)
         if hasExplicitTitleOrIndex {
             let (win, wid, _) = try resolveWindow(appEl: appEl, windowId: resolvedWid, windowIndex: optInt(args["window_index"]), windowTitle: strVal(args["window_title"]))
             resolvedWid = wid ?? resolvedWid; resolvedBounds = axFrame(win) ?? resolvedBounds
@@ -399,5 +457,10 @@ func resolveBackgroundTarget(_ args: [String: Any], hitTestPoint: CGPoint? = nil
     if requireWindow && (resolvedWid ?? 0) == 0 {
         throw DriverError("WINDOW_NOT_FOUND", "target application '\(m.name)' has no addressable window_id for background pointer delivery", remediation: "open a window in the target app or pass background=false for global HID input")
     }
-    return resolveRemoteXPCIfNeeded(BackgroundTarget(pid: m.pid, appName: m.name, bundleId: m.bundleId, appPath: m.path, appActive: app.isActive, windowId: resolvedWid, windowBounds: resolvedBounds, hasExplicitWindowSelector: hasExplicitWinSel), hitTestPoint: hitTestPoint)
+    let resolved = resolveRemoteXPCIfNeeded(BackgroundTarget(pid: m.pid, appName: m.name, bundleId: m.bundleId, appPath: m.path, appActive: app.isActive, windowId: resolvedWid, windowBounds: resolvedBounds, hasExplicitWindowSelector: hasExplicitWinSel), hitTestPoint: hitTestPoint)
+    if !hasExplicitTitleOrIndex && resolved.remoteXpcPid == nil {
+        let key = "\(optInt(args["pid"]) ?? 0)|\(strVal(args["bundle_id"]) ?? "")|\(strVal(args["app"]) ?? strVal(args["name"]) ?? "")|\(reqWidArg ?? 0)"
+        cachedBgTarget = (key, resolved, nowMicros())
+    }
+    return resolved
 }

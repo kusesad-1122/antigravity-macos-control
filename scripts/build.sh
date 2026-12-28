@@ -24,13 +24,14 @@ swiftc -swift-version 5 -O -whole-module-optimization \
   -framework Carbon \
   -framework ApplicationServices \
   -framework CoreGraphics \
+  -framework QuartzCore \
   -framework ImageIO \
   -framework UniformTypeIdentifiers \
   -framework ScreenCaptureKit \
   -o "$TMP_BIN" \
   "$ROOT/native/"*.swift
 
-codesign --force --sign - "$TMP_BIN" >/dev/null 2>&1 || true
+codesign --force --sign - --identifier com.antigravity.macos-control.driver "$TMP_BIN" >/dev/null 2>&1 || true
 chmod +x "$TMP_BIN"
 mv -f "$TMP_BIN" "$BIN_DIR/antigravity-macos-driver"
 

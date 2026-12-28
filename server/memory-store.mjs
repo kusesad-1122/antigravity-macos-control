@@ -350,6 +350,36 @@ export function createMemoryStore(options = {}) {
     return record
   }
 
+  function lookupWorkflow(selector, appFilter = '') {
+    const raw = typeof selector === 'string' ? selector.trim() : ''
+    if (!raw) return undefined
+    const key = memoryKey(raw), data = load(), filterKey = appFilter ? resolveUiAppKey(appFilter, data) : ''
+    const pool = filterKey
+      ? data.workflows.filter((w) => w && (memoryKey(w.bundle_id) === filterKey || memoryKey(w.app) === filterKey || memoryKey(w.app).includes(memoryKey(appFilter))))
+      : data.workflows.filter(Boolean)
+    const searchPool = pool.length ? pool : data.workflows.filter(Boolean)
+    const exactId = searchPool.find((w) => memoryKey(w.id) === key)
+    if (exactId) return exactId
+    const exactName = searchPool.filter((w) => memoryKey(w.name) === key)
+    if (exactName.length) return exactName.sort((a, b) => Number(Boolean(a.auto)) - Number(Boolean(b.auto)) || String(b.updated_at || '').localeCompare(String(a.updated_at || '')))[0]
+    const sub = searchPool.filter((w) => memoryKey(w.name).includes(key))
+    if (!sub.length) return undefined
+    return sub.sort((a, b) => Number(Boolean(a.auto)) - Number(Boolean(b.auto)) || (Number(b.hits) || 0) - (Number(a.hits) || 0) || String(b.updated_at || '').localeCompare(String(a.updated_at || '')))[0]
+  }
+
+  function recordWorkflowHit(id) {
+    const key = memoryKey(id)
+    if (!key) return false
+    const data = load()
+    const idx = data.workflows.findIndex((w) => w && memoryKey(w.id) === key)
+    if (idx < 0) return false
+    const [wf] = data.workflows.splice(idx, 1)
+    wf.hits = (Number(wf.hits) || 0) + 1
+    wf.updated_at = new Date().toISOString()
+    data.workflows.unshift(wf)
+    return save(data)
+  }
+
   const listAppsFrom = (data) => {
     const u = new Map()
     for (const e of Object.values(data.apps)) { const k = e?.bundle_id || e?.name || ''; if (k && (!u.has(k) || String(e.opened_at) > String(u.get(k).opened_at))) u.set(k, e) }
@@ -474,7 +504,7 @@ export function createMemoryStore(options = {}) {
   return {
     path: resolvePath, load, save, lookupApp, rememberApp, rememberObservedApp, forgetApp, rememberUrl,
     lookupAppProfile, recordAppProfile, lookupElementHint, recordElementInteraction, recordControlAction,
-    saveWorkflow, listApps: () => listAppsFrom(load()), listUrls: () => listUrlsFrom(load()), listUi: (f = '', l = 25) => listUiFrom(load(), f, l),
+    saveWorkflow, lookupWorkflow, recordWorkflowHit, listApps: () => listAppsFrom(load()), listUrls: () => listUrlsFrom(load()), listUi: (f = '', l = 25) => listUiFrom(load(), f, l),
     applyMemoryHint, executeAction, recordBatchMemory, stats, resetCache: () => { cache = null; cachedPath = ''; cachedStamp = '' },
   }
 }

@@ -186,6 +186,52 @@ func runSelfTests() -> Never {
     let nestedBatch = handleRequest(["cmd": "batch", "args": ["ops": [["cmd": "batch", "args": ["ops": []]]]]])
     check((nestedBatch["ok"] as? Bool) == false, "native batch rejects nested batch")
 
+    // Optional pulse overlay pure geometry & color helpers
+    let appKitRect = quartzToAppKitRect(center: CGPoint(x: 200, y: 100), size: CGSize(width: 80, height: 80), primaryHeight: 900)
+    check(appKitRect == CGRect(x: 160, y: 760, width: 80, height: 80), "quartzToAppKitRect flips Y around primary height")
+    let hex6 = parseHexColor("#FF8000")
+    check(abs(hex6.r - 1.0) < 0.01 && abs(hex6.g - 0.502) < 0.01 && abs(hex6.b) < 0.01, "parseHexColor decodes 6-digit hex")
+    let hexBad = parseHexColor("not-a-color")
+    check(abs(hexBad.g - 0.73) < 0.01, "parseHexColor falls back cleanly on invalid input")
+    let clampedSpec = clampOverlayPulseSpec(x: 50, y: 60, radius: 500, durationMs: 9999, color: "", label: String(repeating: "a", count: 60))
+    check(clampedSpec.radius == 120 && clampedSpec.durationMs == 1500 && clampedSpec.colorHex == "#10B981" && clampedSpec.label?.count == 40, "clampOverlayPulseSpec bounds radius/duration/label")
+    let badOverlay = handleRequest(["cmd": "overlay.pulse", "args": [:]])
+    check((badOverlay["ok"] as? Bool) == false && (badOverlay["error"] as? [String: Any])?["code"] as? String == "BAD_ARGS", "overlay.pulse rejects missing coordinates")
+
+    // Virtual cursor pure helpers & command guards
+    check(parseVirtualCursorEnabledEnv(nil) == true && parseVirtualCursorEnabledEnv("1") == true && parseVirtualCursorEnabledEnv("0") == false && parseVirtualCursorEnabledEnv("off") == false, "parseVirtualCursorEnabledEnv parses env toggles")
+    let tipRect = quartzTipToAppKitOrigin(tip: CGPoint(x: 200, y: 100), winSize: CGSize(width: 148, height: 108), tipOffsetFromTopLeft: CGPoint(x: 42, y: 42), primaryHeight: 900)
+    check(tipRect == CGRect(x: 158, y: 734, width: 148, height: 108), "quartzTipToAppKitOrigin anchors arrow tip accurately")
+    check(clampOverlayGlideMs(from: CGPoint(x: 0, y: 0), to: CGPoint(x: 1, y: 1)) == 40, "clampOverlayGlideMs tiny distance")
+    check(clampOverlayGlideMs(from: CGPoint(x: 0, y: 0), to: CGPoint(x: 2000, y: 2000)) == 220, "clampOverlayGlideMs caps long distance")
+    check(scrollDirectionGlyph(dx: 0, dy: -5) == "↓" && scrollDirectionGlyph(dx: 0, dy: 5) == "↑" && scrollDirectionGlyph(dx: 5, dy: 1) == "→" && scrollDirectionGlyph(dx: -5, dy: 0) == "←", "scrollDirectionGlyph maps directions")
+    let curSpec = clampVirtualCursorSpec(kind: "right_click", x: 10, y: 20, idleMs: 50, label: String(repeating: "z", count: 40))
+    check(curSpec.colorHex == "#F59E0B" && curSpec.idleMs == 400 && curSpec.label?.count == 24, "clampVirtualCursorSpec clamps color/idle/label")
+    let badCur = handleRequest(["cmd": "overlay.cursor", "args": ["mode": "click"]])
+    check((badCur["ok"] as? Bool) == false && (badCur["error"] as? [String: Any])?["code"] as? String == "BAD_ARGS", "overlay.cursor rejects missing coordinates")
+    let curStatus = handleRequest(["cmd": "overlay.cursor", "args": ["mode": "status"]])
+    check((curStatus["ok"] as? Bool) == true && (curStatus["result"] as? [String: Any])?["enabled"] is Bool, "overlay.cursor status succeeds")
+    let cfgOff = handleRequest(["cmd": "overlay.config", "args": ["virtual_cursor": false]])
+    check((cfgOff["ok"] as? Bool) == true && (cfgOff["result"] as? [String: Any])?["enabled"] as? Bool == false, "overlay.config disables virtual_cursor")
+    _ = handleRequest(["cmd": "overlay.config", "args": ["virtual_cursor": true]])
+
+    // Locator parsing & scoring pure helpers
+    let parsedLoc = try? parseLocatorSpec(["role": "AXButton", "title": "发送", "depth": 31])
+    check(parsedLoc != nil && parsedLoc?.roleLower == "axbutton" && parsedLoc?.titleLower == "发送" && parsedLoc?.depthHint == 31, "parseLocatorSpec parses object locator")
+    let parsedStrLoc = try? parseLocatorSpec("Search")
+    check(parsedStrLoc?.queryLower == "search", "parseLocatorSpec parses shorthand string query")
+    check((try? parseLocatorSpec([:])) == nil, "parseLocatorSpec rejects empty object")
+    let sendNode = BatchedNode(role: "AXButton", subrole: nil, title: "发送", desc: nil, label: nil, placeholder: nil, identifier: nil, valuePreview: nil, enabled: true, focused: false, frame: CGRect(x: 10, y: 20, width: 30, height: 28), children: [])
+    let altNode = BatchedNode(role: "AXButton", subrole: nil, title: "发送给他人", desc: nil, label: nil, placeholder: nil, identifier: nil, valuePreview: nil, enabled: true, focused: false, frame: CGRect(x: 10, y: 20, width: 30, height: 28), children: [])
+    let cancelNode = BatchedNode(role: "AXButton", subrole: nil, title: "取消", desc: nil, label: nil, placeholder: nil, identifier: "CancelButton", valuePreview: nil, enabled: true, focused: false, frame: CGRect(x: 10, y: 20, width: 30, height: 28), children: [])
+    if let loc = parsedLoc {
+        check(scoreLocatorMatch(node: sendNode, depth: 31, spec: loc) > scoreLocatorMatch(node: altNode, depth: 31, spec: loc), "exact title locator outranks substring")
+        check(scoreLocatorMatch(node: cancelNode, depth: 31, spec: loc) == 0, "mismatched title returns 0")
+    }
+    if let idLoc = try? parseLocatorSpec(["role": "AXButton", "identifier": "CancelButton"]) {
+        check(scoreLocatorMatch(node: cancelNode, depth: 2, spec: idLoc) >= 120, "exact identifier match reaches short-circuit score")
+    }
+
     if failures.isEmpty {
         writeJsonLine(["ok": true, "self_test": "passed", "checks": checks])
         exit(0)

@@ -13,3 +13,6 @@ coverage/
 .DS_Store
 .AppleDouble
 .LSOverride
+
+# Local promo video workspace (large media / renders)
+promo-video/

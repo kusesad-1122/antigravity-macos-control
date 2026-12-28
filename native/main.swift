@@ -151,8 +151,13 @@ func runCommand(_ cmd: String, _ args: [String: Any]) throws -> [String: Any] {
     case "ax.prompt": return handleAXPrompt()
     case "ax.windows": return try listAXWindows(args, method: "ax.windows")
     case "ax.snapshot", "ax.find": return try handleSnapshotOrFind(cmd: cmd, args: args)
+    case "ax.focused": return try handleAXFocused(args)
     case "ax.act": return try handleElementAction(args)
+    case "ax.act_locator": return try handleElementActionByLocator(args)
     case "capture": return try handleCaptureCommand(args)
+    case "overlay.pulse": return try handleOverlayPulse(args)
+    case "overlay.cursor": return try handleOverlayCursor(args)
+    case "overlay.config": return handleOverlayConfig(args)
 
     // SkyLight Background Input & Cursor Preservation
     case "bg.click":
@@ -220,33 +225,125 @@ let headlessApp = NSApplication.shared
 headlessApp.setActivationPolicy(.prohibited)
 pumpRunLoop()
 
-var linePtr: UnsafeMutablePointer<CChar>? = nil
-var lineCap: Int = 0
-defer { free(linePtr) }
+DispatchQueue.global(qos: .userInteractive).async {
+    var linePtr: UnsafeMutablePointer<CChar>? = nil
+    var lineCap: Int = 0
+    defer { free(linePtr) }
 
-while true {
-    let n = getline(&linePtr, &lineCap, stdin)
-    if n < 0 { break }
-    if n == 0 { continue }
-    var shouldBreak = false
-    autoreleasepool {
-        guard let base = linePtr else { return }
-        if n > 16 * 1024 * 1024 {
-            writeJsonLine(["ok": false, "error": ["code": "BAD_REQUEST", "message": "request line exceeds 16 MiB"]])
+    while true {
+        let n = getline(&linePtr, &lineCap, stdin)
+        if n < 0 {
+            DispatchQueue.main.async { fflush(stdout); exit(0) }
             return
+        }
+        if n == 0 { continue }
+        guard let base = linePtr else { continue }
+        if n > 16 * 1024 * 1024 {
+            DispatchQueue.main.async {
+                writeJsonLine(["ok": false, "error": ["code": "BAD_REQUEST", "message": "request line exceeds 16 MiB"]])
+            }
+            continue
         }
         var len = n
         while len > 0 && (base[len - 1] == 0x0A || base[len - 1] == 0x0D || base[len - 1] == 0x20 || base[len - 1] == 0x09) { len -= 1 }
         var start = 0
         while start < len && (base[start] == 0x20 || base[start] == 0x09) { start += 1 }
-        if start >= len { return }
-        let data = Data(bytesNoCopy: base.advanced(by: start), count: len - start, deallocator: .none)
+        if start >= len { continue }
+        let data = Data(bytes: base.advanced(by: start), count: len - start)
         guard let req = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            writeJsonLine(["ok": false, "error": ["code": "BAD_REQUEST", "message": "invalid JSON line"]])
-            return
+            DispatchQueue.main.sync { writeJsonLine(["ok": false, "error": ["code": "BAD_REQUEST", "message": "invalid JSON line"]]) }
+            continue
         }
-        writeJsonLine(handleRequest(req))
-        if (req["cmd"] as? String) == "shutdown" { shouldBreak = true }
+        let reqCmd = req["cmd"] as? String ?? ""
+        let reqArgs = req["args"] as? [String: Any] ?? [:]
+
+        // Run capture off the main thread to avoid macOS 26 SLSHWCaptureDesktopProxying
+        // / ScreenCaptureKit main-queue deadlock while keeping AX/AppKit state serialized on main.
+        if reqCmd == "capture" {
+            let t0 = nowMicros()
+            var plan: CaptureTargetPlan? = nil
+            var planErr: [String: Any]? = nil
+            DispatchQueue.main.sync {
+                autoreleasepool {
+                    do { plan = try resolveCaptureTargetPlan(reqArgs) }
+                    catch let e as DriverError {
+                        var err: [String: Any] = ["code": e.code, "message": e.message]
+                        if let r = e.remediation { err["remediation"] = r }
+                        if let d = e.detail { err["detail"] = d }
+                        planErr = err
+                    } catch { planErr = ["code": "INTERNAL", "message": "\(error)"] }
+                }
+            }
+            if let err = planErr {
+                writeJsonLine(["ok": false, "cmd": "capture", "latency_us": Int(nowMicros() &- t0), "error": err])
+                continue
+            }
+            autoreleasepool {
+                do {
+                    let out = try executeCapturePlan(plan!)
+                    var resp: [String: Any] = ["ok": true, "cmd": "capture", "latency_us": Int(nowMicros() &- t0)]
+                    if let m = out["method"] { resp["method"] = m }
+                    if let res = out["result"] { resp["result"] = res }
+                    writeJsonLine(resp)
+                } catch let e as DriverError {
+                    var err: [String: Any] = ["code": e.code, "message": e.message]
+                    if let r = e.remediation { err["remediation"] = r }
+                    if let d = e.detail { err["detail"] = d }
+                    writeJsonLine(["ok": false, "cmd": "capture", "latency_us": Int(nowMicros() &- t0), "error": err])
+                } catch {
+                    writeJsonLine(["ok": false, "cmd": "capture", "latency_us": Int(nowMicros() &- t0), "error": ["code": "INTERNAL", "message": "\(error)"]])
+                }
+            }
+            continue
+        }
+
+        if (reqCmd == "ax.snapshot" || reqCmd == "ax.find") && boolVal(reqArgs["include_screenshot"], default: false) {
+            let t0 = nowMicros()
+            var strippedArgs = reqArgs
+            strippedArgs["include_screenshot"] = false
+            var resp: [String: Any] = [:]
+            DispatchQueue.main.sync {
+                autoreleasepool { resp = handleRequest(["cmd": reqCmd, "args": strippedArgs]) }
+            }
+            if (resp["ok"] as? Bool) == true, var result = resp["result"] as? [String: Any] {
+                let winInfo = result["window"] as? [String: Any]
+                let wid = optInt(winInfo?["window_id"])
+                if let cw = wid, cw > 0 {
+                    autoreleasepool {
+                        do {
+                            var cap = try captureImage(
+                                windowId: cw, displayIndex: nil,
+                                maxWidth: max(320, min(2560, intVal(reqArgs["max_width"], default: 1280))),
+                                format: strVal(reqArgs["format"]) ?? "jpeg",
+                                quality: numVal(reqArgs["quality"], default: 0.8)
+                            )
+                            if let f = winInfo?["frame"] { cap["logical_bounds"] = f }
+                            result["screenshot"] = cap
+                            resp["result"] = result
+                        } catch let e as DriverError {
+                            var err: [String: Any] = ["code": e.code, "message": e.message]
+                            if let r = e.remediation { err["remediation"] = r }
+                            resp = ["ok": false, "cmd": reqCmd, "latency_us": Int(nowMicros() &- t0), "error": err]
+                        } catch {
+                            resp = ["ok": false, "cmd": reqCmd, "latency_us": Int(nowMicros() &- t0), "error": ["code": "INTERNAL", "message": "\(error)"]]
+                        }
+                    }
+                } else {
+                    resp = ["ok": false, "cmd": reqCmd, "latency_us": Int(nowMicros() &- t0), "error": ["code": "CAPTURE_FAILED", "message": "target window has no capturable CGWindowID (e.g. Finder desktop surface); omit include_screenshot or target a standard window"]]
+                }
+                resp["latency_us"] = Int(nowMicros() &- t0)
+            }
+            writeJsonLine(resp)
+            continue
+        }
+
+        DispatchQueue.main.sync {
+            autoreleasepool {
+                writeJsonLine(handleRequest(req))
+                if reqCmd == "shutdown" { fflush(stdout); exit(0) }
+            }
+        }
     }
-    if shouldBreak { break }
 }
+
+headlessApp.run()

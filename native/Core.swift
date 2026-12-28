@@ -6,7 +6,7 @@ import CoreGraphics
 
 // MARK: - Engine Identity, Errors, Timing & Cached TCC
 
-let ENGINE_VERSION = "1.0.0"
+let ENGINE_VERSION = "1.1.0"
 let ENGINE_STARTED = Date()
 let driverExecutablePath: String = Bundle.main.executablePath ?? {
     let a = CommandLine.arguments[0]

@@ -262,7 +262,7 @@ func walkAXTree(root: AXUIElement, opts: WalkOptions, probeEmptyWebArea: Bool = 
             if nowMicros() > deadline { timedOut = true; break levelLoop }
             let rem = 6000 - visitedCount
             if rem <= 0 { truncated = true; leftoverForProbe = Array(uniqueLevel[offset...]) + nextLevel; break levelLoop }
-            let end = min(uniqueLevel.count, offset + min(32, rem))
+            let end = min(uniqueLevel.count, offset + min(64, rem))
             let slice = Array(uniqueLevel[offset..<end]); offset = end; let n = slice.count
 
             var fetched = [BatchedNode?](repeating: nil, count: n)
@@ -275,7 +275,7 @@ func walkAXTree(root: AXUIElement, opts: WalkOptions, probeEmptyWebArea: Bool = 
             if n < 6 {
                 for i in 0..<n { fetched[i] = fetchOne(i) }
             } else {
-                let workers = min(4, n), perW = (n + workers - 1) / workers, lock = NSLock()
+                let workers = min(6, min(n, max(4, ProcessInfo.processInfo.activeProcessorCount))), perW = (n + workers - 1) / workers, lock = NSLock()
                 DispatchQueue.concurrentPerform(iterations: workers) { w in
                     let s = w * perW, e = min(n, s + perW); guard s < e else { return }
                     var local: [(Int, BatchedNode)] = []; local.reserveCapacity(e - s)
@@ -346,6 +346,7 @@ func walkAXTree(root: AXUIElement, opts: WalkOptions, probeEmptyWebArea: Bool = 
 func handleSnapshotOrFind(cmd: String, args: [String: Any]) throws -> [String: Any] {
     try requireAX(cmd)
     let isFind = cmd == "ax.find", rootTok = strVal(args["root_token"]), compact = boolVal(args["compact"], default: false)
+    let noCommit = boolVal(args["no_commit"], default: false), sameWinTok = strVal(args["same_window_as_token"])
     let visibleOnly = boolVal(args["visible_only"], default: false), regionRect = try parseRegionArg(args["region"])
     let targetPid: pid_t, appName: String, appBundleId: String, appPath: String, appActive: Bool, appHidden: Bool
     let appEl: AXUIElement, walkRoot: AXUIElement, totalWindows: Int
@@ -361,17 +362,25 @@ func handleSnapshotOrFind(cmd: String, args: [String: Any]) throws -> [String: A
         totalWindows = 1; windowTitle = rec.windowTitle
         windowFrame = visibleOnly ? (wid.flatMap { windowOwnerApp(windowId: $0)?.bounds } ?? axWindowFrameForElement(rootEl)) : nil
         baseScopeKey = rec.baseScopeKey; scopeKey = "\(rec.baseScopeKey)#root:\(rt)"
+    } else if let st = sameWinTok {
+        let (_, rec) = try lookupToken(st)
+        let ra = NSRunningApplication(processIdentifier: rec.pid), m = ra.map { LiveAppRegistry.shared.meta(for: $0) }
+        targetPid = rec.pid; appName = m?.name ?? rec.appName; appBundleId = m?.bundleId ?? rec.bundleId; appPath = m?.path ?? rec.appPath
+        appActive = ra?.isActive ?? false; appHidden = m?.isHidden ?? false
+        appEl = axElementApp(targetPid, timeoutSec: 0.7)
+        let (win, resolvedWid, winCount) = try resolveWindow(appEl: appEl, windowId: rec.windowId, windowIndex: nil, windowTitle: rec.windowTitle.isEmpty ? nil : rec.windowTitle)
+        walkRoot = win; wid = resolvedWid; totalWindows = winCount
     } else {
         let (app, reqWid) = try resolveApp(args), m = LiveAppRegistry.shared.meta(for: app)
         targetPid = m.pid; appName = m.name; appBundleId = m.bundleId; appPath = m.path; appActive = app.isActive; appHidden = m.isHidden
-        appEl = axElementApp(targetPid, timeoutSec: 0.7)
+        appEl = axElementApp(targetPid, timeoutSec: 0.45)
         if boolVal(args["enable_enhanced_ax"], default: false) {
             let e1Set = axIsSettable(appEl, kAXManualAccessibilityAttr), e1 = axSet(appEl, kAXManualAccessibilityAttr, kCFBooleanTrue)
             let e2Set = axIsSettable(appEl, kAXEnhancedUserInterfaceAttr), e2 = axSet(appEl, kAXEnhancedUserInterfaceAttr, kCFBooleanTrue)
             markEnhancedAttempted(targetPid)
-            if e1 == .success { if !isEnhancedEffective(targetPid) { markEnhancedEffective(targetPid); usleep(50_000) } }
+            if e1 == .success { if !isEnhancedEffective(targetPid) { markEnhancedEffective(targetPid); usleep(35_000) } }
             else if isEnhancedAXSetEffective(err: e1, wasSettable: e1Set) || isEnhancedAXSetEffective(err: e2, wasSettable: e2Set) {
-                explicitPendingWeb = true; if !isEnhancedEffective(targetPid) { usleep(50_000) }
+                explicitPendingWeb = true; if !isEnhancedEffective(targetPid) { usleep(35_000) }
             }
         }
         let (win, resolvedWid, winCount) = try resolveWindow(appEl: appEl, windowId: reqWid, windowIndex: optInt(args["window_index"]), windowTitle: strVal(args["window_title"]))
@@ -400,7 +409,7 @@ func handleSnapshotOrFind(cmd: String, args: [String: Any]) throws -> [String: A
         }
         markEnhancedAttempted(targetPid)
         if isEnhancedAXSetEffective(err: e1, wasSettable: e1Set) || isEnhancedAXSetEffective(err: e2, wasSettable: e2Set) {
-            usleep(70_000)
+            usleep(45_000)
             walk = walkAXTree(root: walkRoot, opts: walkOpts, probeEmptyWebArea: false)
             if didEnhancedAXActuallyHelp(manualAxSucceeded: e1 == .success, beforeVisited: before.0, afterVisited: walk.visitedCount, beforeRows: before.1, afterRows: walk.rows.count, beforeEmptyWebArea: before.2, afterEmptyWebArea: walk.hasEmptyWebArea) { markEnhancedEffective(targetPid) }
         }
@@ -414,24 +423,29 @@ func handleSnapshotOrFind(cmd: String, args: [String: Any]) throws -> [String: A
         baseScopeKey = "\(targetPid):\(wid.map(String.init) ?? (windowTitle.isEmpty ? "win0" : windowTitle))"; scopeKey = baseScopeKey
     }
 
-    let sid = allocateSnapshotId()
+    let sid = noCommit ? "" : allocateSnapshotId()
     var elemMap: [String: AXUIElement] = [:], elemMeta: [String: [String: Any]] = [:], boxToToken: [AXBox: String] = [:], taggedRows: [[String: Any]] = []
     taggedRows.reserveCapacity(walk.rows.count)
     for (idx, row) in walk.rows.enumerated() {
+        if noCommit { taggedRows.append(row); continue }
         let tok = "\(sid):e\(idx + 1)"; var copy = row; copy["token"] = tok; taggedRows.append(copy)
         let el = walk.elements[idx]; elemMap[tok] = el; elemMeta[tok] = walk.locators[idx]; boxToToken[AXBox(el: el)] = tok
     }
 
     var focusedInfo: [String: Any]? = nil
     if let fel = asAX(axCopy(appEl, kAXFocusedUIElementAttribute as CFString).1) {
-        let ex = extractElementInfo(fel, depth: 0, appIsActive: appActive, fetchActions: !compact, compact: compact)
+        let ex = extractElementInfo(fel, depth: 0, appIsActive: appActive, fetchActions: !compact && !noCommit, compact: compact)
         var fInfo = ex.info
-        if let existing = boxToToken[AXBox(el: fel)] { fInfo["token"] = existing }
-        else { let ft = "\(sid):e\(taggedRows.count + 1)"; elemMap[ft] = fel; elemMeta[ft] = ex.locator; fInfo["token"] = ft }
+        if !noCommit {
+            if let existing = boxToToken[AXBox(el: fel)] { fInfo["token"] = existing }
+            else { let ft = "\(sid):e\(taggedRows.count + 1)"; elemMap[ft] = fel; elemMeta[ft] = ex.locator; fInfo["token"] = ft }
+        }
         focusedInfo = fInfo
     }
 
-    commitSnapshot(SnapshotRecord(snapshotId: sid, scopeKey: scopeKey, baseScopeKey: baseScopeKey, pid: targetPid, windowId: wid, appName: appName, bundleId: appBundleId, appPath: appPath, windowTitle: windowTitle, elements: elemMap, elementMeta: elemMeta), supersedeScope: !isFind)
+    if !noCommit {
+        commitSnapshot(SnapshotRecord(snapshotId: sid, scopeKey: scopeKey, baseScopeKey: baseScopeKey, pid: targetPid, windowId: wid, appName: appName, bundleId: appBundleId, appPath: appPath, windowTitle: windowTitle, elements: elemMap, elementMeta: elemMeta), supersedeScope: !isFind)
+    }
 
     var winInfo: [String: Any] = ["title": windowTitle, "role": windowRole, "total_windows": totalWindows]
     if let w = wid { winInfo["window_id"] = w }; if let f = windowFrame { winInfo["frame"] = rectDict(f) }; if let m = windowMinimized { winInfo["minimized"] = m }
@@ -439,10 +453,11 @@ func handleSnapshotOrFind(cmd: String, args: [String: Any]) throws -> [String: A
     if !appPath.isEmpty { appDict["path"] = appPath }
 
     var result: [String: Any] = [
-        "snapshot_id": sid, "app": appDict, "window": winInfo, "element_count": taggedRows.count,
+        "app": appDict, "window": winInfo, "element_count": taggedRows.count,
         "visited_nodes": walk.visitedCount, "max_element_depth": walk.maxObservedDepth,
         "enhanced_ax_used": isEnhancedEffective(targetPid), "truncated": walk.truncated, "timed_out": walk.timedOut, "elements": taggedRows
     ]
+    if !noCommit { result["snapshot_id"] = sid }
     if walk.skippedZeroSize > 0 { result["skipped_zero_size"] = walk.skippedZeroSize }
     if compact { result["compact"] = true }
     if let rt = rootTok {
@@ -472,14 +487,270 @@ private let NAMED_AX_ACTIONS: [String: (ax: String, label: String)] = [
     "raise": (kAXRaiseAction as String, "raise"), "scroll_into_view": (kAXScrollToVisibleAction as String, "scroll_into_view")
 ]
 
+// MARK: - Locator Specification, Scoring & Short-Circuit Resolution
+
+struct LocatorSpec {
+    let roleLower: String?
+    let subroleLower: String?
+    let titleLower: String?
+    let labelLower: String?
+    let descLower: String?
+    let idLower: String?
+    let queryLower: String?
+    let depthHint: Int?
+
+    var hasConstraint: Bool {
+        roleLower != nil || subroleLower != nil || titleLower != nil || labelLower != nil || descLower != nil || idLower != nil || queryLower != nil
+    }
+}
+
+func parseLocatorSpec(_ raw: Any?) throws -> LocatorSpec {
+    func norm(_ v: Any?) -> String? {
+        guard let s = v as? String else { return nil }
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return t.isEmpty ? nil : t
+    }
+    if let q = raw as? String {
+        let spec = LocatorSpec(roleLower: nil, subroleLower: nil, titleLower: nil, labelLower: nil, descLower: nil, idLower: nil, queryLower: norm(q), depthHint: nil)
+        guard spec.hasConstraint else { throw DriverError("BAD_ARGS", "locator string cannot be empty") }
+        return spec
+    }
+    guard let dict = raw as? [String: Any] else {
+        throw DriverError("BAD_ARGS", "locator must be an object {role, title, label, description, identifier, subrole, query, depth} or non-empty query string")
+    }
+    let spec = LocatorSpec(
+        roleLower: norm(dict["role"]),
+        subroleLower: norm(dict["subrole"]),
+        titleLower: norm(dict["title"]),
+        labelLower: norm(dict["label"]),
+        descLower: norm(dict["description"]),
+        idLower: norm(dict["identifier"]),
+        queryLower: norm(dict["query"]),
+        depthHint: optInt(dict["depth"]).flatMap { $0 >= 0 ? $0 : nil }
+    )
+    guard spec.hasConstraint else {
+        throw DriverError("BAD_ARGS", "locator must include at least one of role, subrole, title, label, description, identifier, query")
+    }
+    return spec
+}
+
+func scoreLocatorMatch(node: BatchedNode, depth: Int, spec: LocatorSpec) -> Int {
+    let rLow = node.role.lowercased()
+    let sLow = (node.subrole ?? "").lowercased()
+    if let rf = spec.roleLower, rLow != rf && !rLow.contains(rf) && sLow != rf { return 0 }
+    if let sf = spec.subroleLower, sLow != sf { return 0 }
+
+    let idLow = node.identifier?.lowercased() ?? ""
+    let tLow = node.title?.lowercased() ?? ""
+    let lLow = node.label?.lowercased() ?? ""
+    let dLow = node.desc?.lowercased() ?? ""
+
+    var score = (spec.roleLower != nil) ? ((rLow == spec.roleLower!) ? 20 : 10) : 5
+    if let wantId = spec.idLower {
+        if idLow == wantId { score += 100 }
+        else if !idLow.isEmpty && idLow.contains(wantId) { score += 45 }
+        else { return 0 }
+    }
+
+    let textFields = [tLow, lLow, dLow].filter { !$0.isEmpty }
+    func scoreText(_ want: String, primary: String) -> Int {
+        if !primary.isEmpty && primary == want { return 50 }
+        if textFields.contains(want) { return 35 }
+        if !primary.isEmpty && primary.contains(want) { return 25 }
+        if textFields.contains(where: { $0.contains(want) }) { return 15 }
+        return 0
+    }
+    var textRequired = false, textMatched = false
+    if let wt = spec.titleLower { textRequired = true; let s = scoreText(wt, primary: tLow); if s > 0 { score += s; textMatched = true } }
+    if let wl = spec.labelLower { textRequired = true; let s = scoreText(wl, primary: lLow); if s > 0 { score += s; textMatched = true } }
+    if let wd = spec.descLower { textRequired = true; let s = scoreText(wd, primary: dLow); if s > 0 { score += s; textMatched = true } }
+    if textRequired && !textMatched { return 0 }
+
+    if let q = spec.queryLower {
+        let hay = [node.title, node.desc, node.label, node.placeholder, node.valuePreview, node.identifier, node.role, node.subrole]
+        guard hay.contains(where: { $0?.lowercased().contains(q) == true }) else { return 0 }
+        score += 20
+    }
+    if node.hasVisibleArea { score += 8 }
+    if let dh = spec.depthHint {
+        if depth == dh { score += 10 }
+        else if abs(depth - dh) <= 2 { score += 5 }
+    }
+    return score
+}
+
+func findBestElementByLocator(root: AXUIElement, spec: LocatorSpec, maxDepth: Int, budgetMs: Int, includeZeroSize: Bool) -> (el: AXUIElement, node: BatchedNode, depth: Int, score: Int, visited: Int, timedOut: Bool)? {
+    let deadline = nowMicros() &+ UInt64(max(200, min(8_000, budgetMs))) * 1000
+    let useRolePushdown = spec.roleLower != nil && spec.queryLower == nil
+    var seen = Set<AXBox>(minimumCapacity: 256)
+    var best: (el: AXUIElement, node: BatchedNode, depth: Int, score: Int)? = nil
+    var visited = 0, timedOut = false
+
+    struct QItem { let el: AXUIElement, depth: Int, preferVisRows: Bool }
+    var currentLevel = [QItem(el: root, depth: 0, preferVisRows: false)]
+    let strongThreshold = (spec.idLower != nil) ? 118 : ((spec.titleLower != nil || spec.labelLower != nil || spec.descLower != nil) ? 78 : 0)
+
+    levelLoop: while !currentLevel.isEmpty {
+        if nowMicros() > deadline { timedOut = true; break }
+        let uniqueLevel = currentLevel.filter { seen.insert(AXBox(el: $0.el)).inserted }
+        if uniqueLevel.isEmpty { break }
+
+        var nextLevel: [QItem] = [], offset = 0
+        while offset < uniqueLevel.count {
+            if nowMicros() > deadline { timedOut = true; break levelLoop }
+            let rem = 6000 - visited
+            if rem <= 0 { break levelLoop }
+            let end = min(uniqueLevel.count, offset + min(64, rem))
+            let slice = Array(uniqueLevel[offset..<end]); offset = end; let n = slice.count
+
+            var fetched = [BatchedNode?](repeating: nil, count: n)
+            let fetchOne: (Int) -> BatchedNode = { i in
+                let it = slice[i], needKids = it.depth < maxDepth
+                if useRolePushdown, let rf = spec.roleLower, it.depth > 0 {
+                    return readRolePushedNode(it.el, fetchChildren: needKids, roleLower: rf, maxValueLen: 80, preferVisRows: it.preferVisRows, includeScrollbars: false, compact: false)
+                }
+                return readBatchedNode(it.el, fetchChildren: needKids, maxValueLen: 80, preferVisRowsFirst: it.preferVisRows, includeScrollbars: false, compact: false)
+            }
+            if n < 6 {
+                for i in 0..<n { fetched[i] = fetchOne(i) }
+            } else {
+                let workers = min(6, min(n, max(4, ProcessInfo.processInfo.activeProcessorCount))), perW = (n + workers - 1) / workers, lock = NSLock()
+                DispatchQueue.concurrentPerform(iterations: workers) { w in
+                    let s = w * perW, e = min(n, s + perW); guard s < e else { return }
+                    var local: [(Int, BatchedNode)] = []; local.reserveCapacity(e - s)
+                    for i in s..<e { local.append((i, fetchOne(i))) }
+                    lock.lock(); for (i, nd) in local { fetched[i] = nd }; lock.unlock()
+                }
+            }
+
+            for i in 0..<n {
+                guard let node = fetched[i] else { continue }
+                let it = slice[i]; visited += 1
+                if node.role == "AXScrollBar" { continue }
+                if it.depth > 0 {
+                    if includeZeroSize || node.hasVisibleArea {
+                        let sc = scoreLocatorMatch(node: node, depth: it.depth, spec: spec)
+                        if sc > 0 && (best == nil || sc > best!.score) {
+                            best = (it.el, node, it.depth, sc)
+                            // Immediate short-circuit on exact visible identifier match.
+                            if spec.idLower != nil && sc >= 120 && node.hasVisibleArea {
+                                return (it.el, node, it.depth, sc, visited, false)
+                            }
+                        }
+                    }
+                }
+                if it.depth < maxDepth {
+                    let childVis = (node.role == "AXScrollArea")
+                    for c in node.children { nextLevel.append(QItem(el: c, depth: it.depth + 1, preferVisRows: childVis)) }
+                }
+            }
+        }
+        // Stop at the shallowest BFS level once we have a strong exact match.
+        if let b = best, strongThreshold > 0 && b.score >= strongThreshold && b.node.hasVisibleArea {
+            return (b.el, b.node, b.depth, b.score, visited, false)
+        }
+        currentLevel = nextLevel
+    }
+    guard let b = best else { return nil }
+    return (b.el, b.node, b.depth, b.score, visited, timedOut)
+}
+
 func handleElementAction(_ args: [String: Any]) throws -> [String: Any] {
     try requireAX("ax.act")
     guard let token = strVal(args["element_token"]) ?? strVal(args["token"]) else { throw DriverError("BAD_ARGS", "element_token is required") }
-    let action = (strVal(args["action"]) ?? "press").lowercased()
     let (el, rec) = try lookupToken(token)
+    return try performElementActionOn(el: el, rec: rec, tokenLabel: token, args: args, methodPrefix: "")
+}
+
+func handleElementActionByLocator(_ args: [String: Any]) throws -> [String: Any] {
+    try requireAX("ax.act_locator")
+    let spec = try parseLocatorSpec(args["locator"])
+    let rootTok = strVal(args["root_token"])
+    let includeZeroSize = boolVal(args["include_zero_size"], default: false)
+    let maxDepth = max(1, min(50, intVal(args["max_depth"], default: 36)))
+    let budgetMs = max(300, min(8000, intVal(args["budget_ms"], default: 2500)))
+
+    let targetPid: pid_t, appName: String, appBundleId: String, appPath: String
+    let appEl: AXUIElement, walkRoot: AXUIElement, wid: Int?, windowTitle: String
+
+    if let rt = rootTok {
+        let (rootEl, rec) = try lookupToken(rt)
+        let ra = NSRunningApplication(processIdentifier: rec.pid), m = ra.map { LiveAppRegistry.shared.meta(for: $0) }
+        targetPid = rec.pid; appName = m?.name ?? rec.appName; appBundleId = m?.bundleId ?? rec.bundleId; appPath = m?.path ?? rec.appPath
+        appEl = axElementApp(targetPid, timeoutSec: 0.45); walkRoot = rootEl; wid = rec.windowId ?? axWindowIDForElement(rootEl); windowTitle = rec.windowTitle
+    } else {
+        let (app, reqWid) = try resolveApp(args), m = LiveAppRegistry.shared.meta(for: app)
+        targetPid = m.pid; appName = m.name; appBundleId = m.bundleId; appPath = m.path
+        appEl = axElementApp(targetPid, timeoutSec: 0.45)
+        if boolVal(args["enable_enhanced_ax"], default: false) {
+            let e1Set = axIsSettable(appEl, kAXManualAccessibilityAttr), e1 = axSet(appEl, kAXManualAccessibilityAttr, kCFBooleanTrue)
+            let e2Set = axIsSettable(appEl, kAXEnhancedUserInterfaceAttr), e2 = axSet(appEl, kAXEnhancedUserInterfaceAttr, kCFBooleanTrue)
+            markEnhancedAttempted(targetPid)
+            if e1 == .success { if !isEnhancedEffective(targetPid) { markEnhancedEffective(targetPid); usleep(35_000) } }
+            else if isEnhancedAXSetEffective(err: e1, wasSettable: e1Set) || isEnhancedAXSetEffective(err: e2, wasSettable: e2Set) {
+                if !isEnhancedEffective(targetPid) { usleep(35_000) }
+            }
+        }
+        let (win, resolvedWid, _) = try resolveWindow(appEl: appEl, windowId: reqWid, windowIndex: optInt(args["window_index"]), windowTitle: strVal(args["window_title"]))
+        walkRoot = win; wid = resolvedWid; windowTitle = axString(win, kAXTitleAttribute as CFString) ?? ""
+    }
+
+    // Ultra-fast shortcut (<1ms): check focused element first when locator has a strong exact constraint.
+    var match: (el: AXUIElement, node: BatchedNode, depth: Int, score: Int, visited: Int, timedOut: Bool)? = nil
+    if rootTok == nil, let fel = asAX(axCopy(appEl, kAXFocusedUIElementAttribute as CFString).1) {
+        let node = readBatchedNode(fel, fetchChildren: false, maxValueLen: 80, compact: false)
+        let sc = scoreLocatorMatch(node: node, depth: 0, spec: spec)
+        if sc >= 78 && (includeZeroSize || node.hasVisibleArea) {
+            match = (fel, node, 0, sc, 1, false)
+        }
+    }
+    if match == nil {
+        match = findBestElementByLocator(root: walkRoot, spec: spec, maxDepth: maxDepth, budgetMs: budgetMs, includeZeroSize: includeZeroSize)
+    }
+    if match == nil && rootTok == nil && !isEnhancedAttempted(targetPid) && !boolVal(args["disable_auto_enhanced_ax"], default: false) {
+        let e1Set = axIsSettable(appEl, kAXManualAccessibilityAttr), e1 = axSet(appEl, kAXManualAccessibilityAttr, kCFBooleanTrue)
+        let e2Set = axIsSettable(appEl, kAXEnhancedUserInterfaceAttr), e2 = axSet(appEl, kAXEnhancedUserInterfaceAttr, kCFBooleanTrue)
+        markEnhancedAttempted(targetPid)
+        if isEnhancedAXSetEffective(err: e1, wasSettable: e1Set) || isEnhancedAXSetEffective(err: e2, wasSettable: e2Set) {
+            usleep(45_000)
+            match = findBestElementByLocator(root: walkRoot, spec: spec, maxDepth: maxDepth, budgetMs: budgetMs, includeZeroSize: includeZeroSize)
+            if match != nil { markEnhancedEffective(targetPid) }
+        }
+    }
+    if match == nil, let fel = asAX(axCopy(appEl, kAXFocusedUIElementAttribute as CFString).1) {
+        let node = readBatchedNode(fel, fetchChildren: false, maxValueLen: 80, compact: false)
+        let sc = scoreLocatorMatch(node: node, depth: 0, spec: spec)
+        if sc > 0 && (includeZeroSize || node.hasVisibleArea) {
+            match = (fel, node, 0, sc, 1, false)
+        }
+    }
+
+    guard let hit = match else {
+        throw DriverError("ELEMENT_NOT_FOUND", "no element matched locator in \(appName)", remediation: "refresh with macos_inspect(mode='window_state' or 'find_elements') to verify the locator or check window state", detail: ["app": appName, "bundle_id": appBundleId, "pid": Int(targetPid), "window_id": wid ?? 0])
+    }
+
+    let locDict = buildElementLocator(hit.node, depth: hit.depth)
+    let rec = SnapshotRecord(
+        snapshotId: "locator", scopeKey: "\(targetPid):\(wid.map(String.init) ?? "win0")", baseScopeKey: "\(targetPid):\(wid.map(String.init) ?? "win0")",
+        pid: targetPid, windowId: wid, appName: appName, bundleId: appBundleId, appPath: appPath, windowTitle: windowTitle,
+        elements: ["locator": hit.el], elementMeta: ["locator": locDict]
+    )
+    var out = try performElementActionOn(el: hit.el, rec: rec, tokenLabel: "locator", args: args, methodPrefix: "locator+")
+    if var res = out["result"] as? [String: Any] {
+        res["matched_by"] = "locator"
+        res["matched_score"] = hit.score
+        res["visited_nodes"] = hit.visited
+        out["result"] = res
+    }
+    return out
+}
+
+func performElementActionOn(el: AXUIElement, rec: SnapshotRecord, tokenLabel: String, args: [String: Any], methodPrefix: String) throws -> [String: Any] {
+    let token = tokenLabel
+    let action = (strVal(args["action"]) ?? "press").lowercased()
     let appActive = NSRunningApplication(processIdentifier: rec.pid)?.isActive ?? false
     let hostElemWid = rec.windowId ?? axWindowIDForElement(el)
-    var method = "ax.\(action)", applied = false
+    var method = "\(methodPrefix)ax.\(action)", applied = false
 
     func buildElemBgTarget(hitPoint: CGPoint?) -> BackgroundTarget {
         let winBounds = hostElemWid.flatMap { windowOwnerApp(windowId: $0)?.bounds } ?? axWindowFrameForElement(el)
@@ -557,6 +828,44 @@ func handleElementAction(_ args: [String: Any]) throws -> [String: Any] {
 
     attachFrame(&detail)
     if (action == "set_value" || action == "type") && !applied { attachRemoteXPC(&detail) }
+    if applied && action != "read" && action != "inspect", let c = detail["center"] as? [String: Any],
+       let cx = optDouble(c["x"]), let cy = optDouble(c["y"]),
+       !["hover", "double_click", "scroll"].contains(action) {
+        let vKind: String = (action == "show_menu" || action == "right_click") ? "right_click"
+            : ((action == "set_value" || action == "type") ? "type" : "click")
+        emitVirtualCursorAsync(kind: vKind, x: CGFloat(cx), y: CGFloat(cy))
+    }
     detail["applied"] = applied
-    return ["method": method, "result": detail]
+    let finalMethod = (!methodPrefix.isEmpty && !method.hasPrefix(methodPrefix)) ? (methodPrefix + method) : method
+    return ["method": finalMethod, "result": detail]
+}
+
+// MARK: - Fast Non-Invalidating Focused Probe
+
+func handleAXFocused(_ args: [String: Any]) throws -> [String: Any] {
+    try requireAX("ax.focused")
+    let (app, reqWid) = try resolveApp(args)
+    let m = LiveAppRegistry.shared.meta(for: app)
+    let appEl = axElementApp(m.pid, timeoutSec: 0.4)
+    var appDict: [String: Any] = ["name": m.name, "bundle_id": m.bundleId, "pid": Int(m.pid), "active": app.isActive]
+    if !m.path.isEmpty { appDict["path"] = m.path }
+
+    var out: [String: Any] = ["app": appDict]
+    if let fw = asAX(axCopy(appEl, kAXFocusedWindowAttribute as CFString).1) {
+        var winDict: [String: Any] = ["title": axString(fw, kAXTitleAttribute as CFString) ?? ""]
+        if let wid = axWindowID(fw) ?? reqWid { winDict["window_id"] = wid }
+        if let fr = axFrame(fw), fr.width > 0 && fr.height > 0 { winDict["frame"] = rectDict(fr) }
+        out["window"] = winDict
+    } else if let rw = reqWid {
+        out["window"] = ["window_id": rw]
+    }
+    if let fel = asAX(axCopy(appEl, kAXFocusedUIElementAttribute as CFString).1) {
+        var info = extractElementInfo(fel, depth: 0, appIsActive: app.isActive, fetchActions: false, compact: true).info
+        if axString(fel, kAXSubroleAttribute as CFString) == "AXSecureTextField" {
+            info.removeValue(forKey: "value")
+            info["secure"] = true
+        }
+        out["focused"] = info
+    }
+    return ["method": "ax.focused", "result": out]
 }

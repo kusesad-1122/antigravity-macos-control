@@ -323,16 +323,21 @@ func foregroundTextSet(_ text: String) throws -> [String: Any] {
 
 // MARK: - SkyLight Background Input & Hover Reveal
 
+private var lastPrimedTarget: (pid: pid_t, wid: Int, atUs: UInt64)? = nil
+private var lastMovedTarget: (pid: pid_t, wid: Int, x: CGFloat, y: CGFloat, atUs: UInt64)? = nil
+
 func prepareTargetWindow(_ target: BackgroundTarget, forKeyboard: Bool) throws -> Bool {
     guard let wid = target.windowId, wid > 0 else { return false }
     let sl = SkyLightBridge.shared, isXpc = target.remoteXpcPid != nil
+    let alreadyWarm = !isXpc && sl.isRecentlyFocused(pid: target.pid, windowId: wid, makeKey: forKeyboard, maxAgeUs: 350_000)
     if isXpc, let hwid = target.hostWindowId, hwid > 0 {
         _ = try? sl.prepareBackgroundWindow(pid: target.hostPid, windowId: hwid, makeKey: forKeyboard, strictKey: false, appActive: target.appActive)
-        usleep(forKeyboard ? 35_000 : 20_000)
+        usleep(forKeyboard ? 15_000 : 10_000)
     }
     let treatActive = !isXpc && target.appActive
     let ok = try sl.prepareBackgroundWindow(pid: target.pid, windowId: wid, makeKey: forKeyboard && !isXpc, strictKey: forKeyboard && target.hasExplicitWindowSelector && !isXpc, appActive: treatActive)
-    if !treatActive { usleep(forKeyboard ? 28_000 : 30_000) }
+    if !treatActive && !alreadyWarm { usleep(forKeyboard ? 12_000 : 18_000) }
+    else if !treatActive && !forKeyboard { usleep(10_000) }
     return ok
 }
 
@@ -344,13 +349,13 @@ func withPidModifiers(pid: pid_t, modifiers: [String], attachAuth: Bool = true, 
     for (code, flag) in keys {
         activeFlags.insert(flag)
         if let ev = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true) { ev.flags = activeFlags; sl.postToPid(pid, event: ev, attachAuthMessage: attachAuth) }
-        pressed.append((code, flag)); usleep(6_000)
+        pressed.append((code, flag)); usleep(3_000)
     }
     defer {
         for (code, flag) in pressed.reversed() {
             activeFlags.remove(flag)
             if let ev = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false) { ev.flags = activeFlags; sl.postToPid(pid, event: ev, attachAuthMessage: attachAuth) }
-            usleep(6_000)
+            usleep(3_000)
         }
     }
     try body()
@@ -367,15 +372,18 @@ func stampAndPostMouse(pid: pid_t, windowId: Int?, windowOrigin: CGPoint?, event
     return sl.postToPid(pid, event: event, attachAuthMessage: false)
 }
 
-private func postLeftPrimer(src: CGEventSource, target: BackgroundTarget, gid: Int64, flags: CGEventFlags) {
-    guard (target.windowId ?? 0) > 0 else { return }
+private func postLeftPrimer(src: CGEventSource, target: BackgroundTarget, gid: Int64, flags: CGEventFlags, force: Bool = false) {
+    guard let wid = target.windowId, wid > 0 else { return }
+    let now = nowMicros()
+    if !force, let last = lastPrimedTarget, last.pid == target.pid && last.wid == wid && (now &- last.atUs) < 1_500_000 { return }
     let off = CGPoint(x: -1, y: -1), orig = target.windowBounds?.origin
     guard let pd = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: off, mouseButton: .left),
           let pu = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: off, mouseButton: .left) else { return }
-    stampAndPostMouse(pid: target.pid, windowId: target.windowId, windowOrigin: orig, event: pd, phase: 1, clickState: 1, buttonNumber: 0, subtype: 3, groupId: gid, flags: flags, offScreen: true)
+    stampAndPostMouse(pid: target.pid, windowId: wid, windowOrigin: orig, event: pd, phase: 1, clickState: 1, buttonNumber: 0, subtype: 3, groupId: gid, flags: flags, offScreen: true)
     usleep(1_000)
-    stampAndPostMouse(pid: target.pid, windowId: target.windowId, windowOrigin: orig, event: pu, phase: 2, clickState: 1, buttonNumber: 0, subtype: 3, groupId: gid, flags: flags, offScreen: true)
-    usleep(45_000)
+    stampAndPostMouse(pid: target.pid, windowId: wid, windowOrigin: orig, event: pu, phase: 2, clickState: 1, buttonNumber: 0, subtype: 3, groupId: gid, flags: flags, offScreen: true)
+    usleep(force ? 35_000 : 18_000)
+    lastPrimedTarget = (target.pid, wid, nowMicros())
 }
 
 func performBackgroundClick(target: BackgroundTarget, point: CGPoint, button: String, count: Int, modifiers: [String], sendPrimer: Bool) throws -> [String: Any] {
@@ -389,18 +397,21 @@ func performBackgroundClick(target: BackgroundTarget, point: CGPoint, button: St
     try withPidModifiers(pid: target.pid, modifiers: modifiers) {
         if let mv = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
             transport = stampAndPostMouse(pid: target.pid, windowId: target.windowId, windowOrigin: winOrigin, event: mv, phase: 2, clickState: 0, buttonNumber: 0, subtype: 3, groupId: gid, flags: flags)
-            usleep(12_000)
+            lastMovedTarget = (target.pid, target.windowId ?? 0, point.x, point.y, nowMicros())
+            usleep(4_000)
         }
         if button == "left" && sendPrimer { postLeftPrimer(src: src, target: target, gid: gid, flags: flags) }
         for idx in 1...clicks {
             guard let dn = CGEvent(mouseEventSource: src, mouseType: spec.down, mouseCursorPosition: point, mouseButton: spec.cgButton),
                   let up = CGEvent(mouseEventSource: src, mouseType: spec.up, mouseCursorPosition: point, mouseButton: spec.cgButton) else { throw DriverError("EVENT_CREATE_FAILED", "failed to create mouse click events") }
             transport = stampAndPostMouse(pid: target.pid, windowId: target.windowId, windowOrigin: winOrigin, event: dn, phase: 3, clickState: Int64(idx), buttonNumber: spec.number, subtype: 3, groupId: gid, flags: flags)
-            usleep(22_000)
+            usleep(12_000)
             transport = stampAndPostMouse(pid: target.pid, windowId: target.windowId, windowOrigin: winOrigin, event: up, phase: 3, clickState: Int64(idx), buttonNumber: spec.number, subtype: 3, groupId: gid, flags: flags)
-            if idx < clicks { usleep(45_000) }
+            if idx < clicks { usleep(24_000) }
         }
     }
+    let vKind = button == "right" ? "right_click" : (clicks >= 2 ? "double_click" : "click")
+    emitVirtualCursorAsync(kind: vKind, x: point.x, y: point.y)
     var res: [String: Any] = ["pid": Int(target.pid), "app": target.appName, "x": cleanCoord(point.x), "y": cleanCoord(point.y), "button": button, "count": clicks, "transport": transport, "focus_without_raise": focusedNoRaise, "background": true, "cursor_moved": false]
     attachTargetMetadata(target, into: &res); return res
 }
@@ -443,6 +454,8 @@ func performBackgroundMove(target: BackgroundTarget, point: CGPoint, revealAlter
     }
     let gid = Int64(DispatchTime.now().uptimeNanoseconds & 0x7FFF_FFFF)
     let transport = stampAndPostMouse(pid: target.pid, windowId: target.windowId, windowOrigin: target.windowBounds?.origin, event: mv, phase: 2, clickState: 0, buttonNumber: 0, subtype: 3, groupId: gid, flags: [])
+    lastMovedTarget = (target.pid, target.windowId ?? 0, point.x, point.y, nowMicros())
+    emitVirtualCursorAsync(kind: revealAlternateUI ? "hover" : "move", x: point.x, y: point.y)
     var alt = AlternateUIReveal(revealed: false, visible: nil, elementsBefore: 0, elementsAfter: 0)
     if revealAlternateUI {
         if let el = directElement { alt = tryRevealAlternateUI(element: el) }
@@ -472,7 +485,7 @@ func performBackgroundDrag(target: BackgroundTarget, from: CGPoint, to: CGPoint,
             transport = stampAndPostMouse(pid: target.pid, windowId: target.windowId, windowOrigin: winOrigin, event: mv, phase: 2, clickState: 0, buttonNumber: 0, subtype: 3, groupId: gid, flags: flags)
             usleep(12_000)
         }
-        if button == "left" { postLeftPrimer(src: src, target: target, gid: gid, flags: flags) }
+        if button == "left" { postLeftPrimer(src: src, target: target, gid: gid, flags: flags, force: true) }
         guard let dn = CGEvent(mouseEventSource: src, mouseType: spec.down, mouseCursorPosition: from, mouseButton: spec.cgButton) else { throw DriverError("EVENT_CREATE_FAILED", "failed to create drag down event") }
         transport = stampAndPostMouse(pid: target.pid, windowId: target.windowId, windowOrigin: winOrigin, event: dn, phase: 3, clickState: 1, buttonNumber: spec.number, subtype: 0, groupId: gid, flags: flags)
         usleep(24_000)
@@ -487,6 +500,8 @@ func performBackgroundDrag(target: BackgroundTarget, from: CGPoint, to: CGPoint,
         transport = stampAndPostMouse(pid: target.pid, windowId: target.windowId, windowOrigin: winOrigin, event: up, phase: 3, clickState: 1, buttonNumber: spec.number, subtype: 0, groupId: gid, flags: flags)
         usleep(30_000)
     }
+    lastMovedTarget = (target.pid, target.windowId ?? 0, to.x, to.y, nowMicros())
+    emitVirtualCursorAsync(kind: "drag", x: to.x, y: to.y, fromX: from.x, fromY: from.y, durationMs: dur)
     var res: [String: Any] = ["pid": Int(target.pid), "app": target.appName, "from_x": cleanCoord(from.x), "from_y": cleanCoord(from.y), "to_x": cleanCoord(to.x), "to_y": cleanCoord(to.y), "button": button, "steps": steps, "transport": transport, "focus_without_raise": focusedNoRaise, "background": true, "cursor_moved": false]
     attachTargetMetadata(target, into: &res); return res
 }
@@ -495,9 +510,12 @@ func performBackgroundScroll(target: BackgroundTarget, point: CGPoint, dy: Int, 
     try requirePostEventAccess("bg.scroll")
     guard let src = CGEventSource(stateID: .hidSystemState) else { throw DriverError("EVENT_CREATE_FAILED", "CGEventSource creation failed") }
     let sl = SkyLightBridge.shared, winOrigin = target.windowBounds?.origin, gid = Int64(DispatchTime.now().uptimeNanoseconds & 0x7FFF_FFFF)
-    if let mv = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
+    let widVal = target.windowId ?? 0, now = nowMicros()
+    let skipMove = lastMovedTarget.map { $0.pid == target.pid && $0.wid == widVal && abs($0.x - point.x) <= 2 && abs($0.y - point.y) <= 2 && (now &- $0.atUs) < 500_000 } ?? false
+    if !skipMove, let mv = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
         stampAndPostMouse(pid: target.pid, windowId: target.windowId, windowOrigin: winOrigin, event: mv, phase: 2, clickState: 0, buttonNumber: 0, subtype: 3, groupId: gid, flags: [])
-        usleep(12_000)
+        lastMovedTarget = (target.pid, widVal, point.x, point.y, now)
+        usleep(4_000)
     }
     let safeTicks = max(1, min(20, ticks)), w1 = Int32(max(-100, min(100, dy))), w2 = Int32(max(-100, min(100, dx)))
     let scrollStamp = scrollStampPoint(screen: point, windowOrigin: winOrigin)
@@ -507,8 +525,9 @@ func performBackgroundScroll(target: BackgroundTarget, point: CGPoint, dy: Int, 
         ev.location = point; sl.setWindowLocation(ev, x: scrollStamp.0, y: scrollStamp.1); sl.setIntegerField(ev, 40, Int64(target.pid))
         if let wid = target.windowId, wid > 0 { sl.setIntegerField(ev, 51, Int64(wid)); sl.setIntegerField(ev, 91, Int64(wid)); sl.setIntegerField(ev, 92, Int64(wid)) }
         ev.flags = []; transport = sl.postToPid(target.pid, event: ev, attachAuthMessage: false)
-        if t + 1 < safeTicks { usleep(20_000) }
+        if t + 1 < safeTicks { usleep(8_000) }
     }
+    emitVirtualCursorAsync(kind: "scroll", x: point.x, y: point.y, dx: Double(dx), dy: Double(dy))
     var res: [String: Any] = ["pid": Int(target.pid), "app": target.appName, "x": cleanCoord(point.x), "y": cleanCoord(point.y), "dy": dy, "dx": dx, "ticks": safeTicks, "transport": transport, "background": true, "cursor_moved": false]
     attachTargetMetadata(target, into: &res); return res
 }
@@ -523,13 +542,13 @@ func performBackgroundKey(target: BackgroundTarget, combo: String, mode: String,
         if mode == "down" || mode == "press" {
             guard let kd = CGEvent(keyboardEventSource: src, virtualKey: parsed.keyCode, keyDown: true) else { throw DriverError("EVENT_CREATE_FAILED", "failed to create keyDown event") }
             kd.flags = parsed.flags; transport = sl.postToPid(target.pid, event: kd, attachAuthMessage: attachAuth)
-            if mode == "press" { usleep(6_000) }
+            if mode == "press" { usleep(3_000) }
         }
         if mode == "up" || mode == "press" {
             guard let ku = CGEvent(keyboardEventSource: src, virtualKey: parsed.keyCode, keyDown: false) else { throw DriverError("EVENT_CREATE_FAILED", "failed to create keyUp event") }
             ku.flags = standalone ? [] : pidKeyUpFlags(parsed.flags); transport = sl.postToPid(target.pid, event: ku, attachAuthMessage: attachAuth)
         }
-        if i + 1 < reps { usleep(10_000) }
+        if i + 1 < reps { usleep(5_000) }
     }
     var res: [String: Any] = ["pid": Int(target.pid), "app": target.appName, "combo": combo, "mode": mode, "count": reps, "auth_attached": attachAuth && sl.isAuthAvailable, "transport": transport, "focus_without_raise": focusedNoRaise, "background": true, "cursor_moved": false]
     attachTargetMetadata(target, into: &res); return res
@@ -549,8 +568,8 @@ func performBackgroundType(target: BackgroundTarget, text: String, delayMs: Int,
             units.withUnsafeBufferPointer { if let b = $0.baseAddress { kd.keyboardSetUnicodeString(stringLength: units.count, unicodeString: b); ku.keyboardSetUnicodeString(stringLength: units.count, unicodeString: b) } }
         }
         kd.flags = []; ku.flags = []
-        transport = sl.postToPid(target.pid, event: kd, attachAuthMessage: attachAuth); usleep(4_000)
-        transport = sl.postToPid(target.pid, event: ku, attachAuthMessage: attachAuth); usleep(4_000)
+        transport = sl.postToPid(target.pid, event: kd, attachAuthMessage: attachAuth); usleep(1_500)
+        transport = sl.postToPid(target.pid, event: ku, attachAuthMessage: attachAuth); usleep(1_500)
     }
     if clampedDelay == 0 {
         let chunks = planTypingChunks(text); chunkCount = chunks.count
@@ -566,6 +585,9 @@ func performBackgroundType(target: BackgroundTarget, text: String, delayMs: Int,
             }
             usleep(UInt32(clampedDelay * 1000))
         }
+    }
+    if let last = lastMovedTarget, last.pid == target.pid, last.wid == (target.windowId ?? 0) {
+        emitVirtualCursorAsync(kind: "type", x: last.x, y: last.y)
     }
     var res: [String: Any] = ["pid": Int(target.pid), "app": target.appName, "chars": text.count, "chunks": chunkCount, "auth_attached": attachAuth && sl.isAuthAvailable, "transport": transport, "focus_without_raise": focusedNoRaise, "background": true, "cursor_moved": false]
     attachTargetMetadata(target, into: &res); return res

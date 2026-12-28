@@ -16,6 +16,7 @@ final class LiveAppRegistry {
     private var byPid: [pid_t: CachedAppMeta] = [:]
     private var knownPids = Set<pid_t>()
     private var initialized = false
+    private var lastSyncUs: UInt64 = 0
 
     private func record(_ app: NSRunningApplication, pid: pid_t? = nil) -> CachedAppMeta {
         let p = pid ?? app.processIdentifier
@@ -25,16 +26,18 @@ final class LiveAppRegistry {
         return entry
     }
 
+    func invalidateSyncCache() { lastSyncUs = 0 }
+
     func ensureInitialized() {
         guard !initialized else { return }
         initialized = true
         let nc = NSWorkspace.shared.notificationCenter
         let appOf: (Notification) -> NSRunningApplication? = { $0.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication }
         nc.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: nil) { [weak self] n in
-            if let p = appOf(n)?.processIdentifier { self?.byPid.removeValue(forKey: p); self?.knownPids.remove(p) }
+            if let p = appOf(n)?.processIdentifier { self?.byPid.removeValue(forKey: p); self?.knownPids.remove(p); self?.lastSyncUs = 0; invalidateSkyLightTargetCache() }
         }
         nc.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: nil) { [weak self] n in
-            if let a = appOf(n) { _ = self?.record(a) }
+            if let a = appOf(n) { _ = self?.record(a); self?.lastSyncUs = 0; invalidateSkyLightTargetCache() }
         }
         nc.addObserver(forName: NSWorkspace.didHideApplicationNotification, object: nil, queue: nil) { [weak self] n in
             if let p = appOf(n)?.processIdentifier { self?.byPid[p]?.isHidden = true }
@@ -47,10 +50,14 @@ final class LiveAppRegistry {
         var buf = [pid_t](repeating: 0, count: cap)
         let n = Int(proc_listallpids(&buf, Int32(cap * MemoryLayout<pid_t>.stride)))
         for i in 0..<max(0, min(n, cap)) where buf[i] > 0 { knownPids.insert(buf[i]) }
+        lastSyncUs = nowMicros()
     }
 
-    private func syncLivePids() {
-        ensureInitialized(); pumpRunLoop()
+    private func syncLivePids(force: Bool = false) {
+        ensureInitialized()
+        let now = nowMicros()
+        if !force && lastSyncUs > 0 && now &- lastSyncUs < 350_000 { return }
+        pumpRunLoop()
         let cap = max(512, Int(proc_listallpids(nil, 0)) + 128)
         var buf = [pid_t](repeating: 0, count: cap)
         let n = Int(proc_listallpids(&buf, Int32(cap * MemoryLayout<pid_t>.stride)))
@@ -68,6 +75,7 @@ final class LiveAppRegistry {
             knownPids.formIntersection(live)
             byPid = byPid.filter { live.contains($0.key) }
         }
+        lastSyncUs = now
     }
 
     func meta(for app: NSRunningApplication) -> CachedAppMeta {
@@ -77,7 +85,7 @@ final class LiveAppRegistry {
     }
 
     func liveRegularApps() -> [[String: Any]] {
-        syncLivePids()
+        syncLivePids(force: true)
         let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
         return byPid.values.filter { $0.isRegular }.map { m in
             ["app": m.name, "bundle_id": m.bundleId, "pid": Int(m.pid), "active": m.pid == frontPid, "hidden": m.isHidden, "path": m.path]
@@ -85,7 +93,7 @@ final class LiveAppRegistry {
     }
 
     func liveRemoteXPCPids(excluding hostPid: pid_t) -> [pid_t: (name: String, bundleId: String)] {
-        syncLivePids()
+        syncLivePids(force: false)
         var out: [pid_t: (String, String)] = [:]
         for m in byPid.values where m.isRemoteXPC && m.pid != hostPid { out[m.pid] = (m.name, m.bundleId) }
         return out
@@ -338,6 +346,7 @@ func windowAction(_ action: String, _ args: [String: Any]) throws -> [String: An
     }
 
     var apply = try setWindowFrame(win, frame, applyPosition: action != "resize", applySize: action != "move")
+    invalidateSkyLightTargetCache()
     apply["action"] = action; apply["app"] = meta.name; apply["bundle_id"] = meta.bundleId; apply["path"] = meta.path; apply["pid"] = Int(meta.pid)
     if let wid = axWindowID(win) { apply["window_id"] = wid }
     return ["method": "ax.window", "result": apply]

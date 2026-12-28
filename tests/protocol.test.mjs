@@ -58,8 +58,8 @@ describe('protocol, request mapping, and built-in fallback', () => {
     for (const [input, expected] of samples) {
       assert.deepEqual(requestFor(input), expected)
     }
-    // All 38 actions accounted for (35 native driver + 3 memory)
-    assert.equal(ACTIONS.length, 38)
+    // All 42 actions accounted for (35 native driver + 1 quick fast-path + 3 memory + 3 workflow)
+    assert.equal(ACTIONS.length, 42)
   })
 
   it('rejects invalid arguments, implicit app.quit, NaN coords, and nested batch', () => {

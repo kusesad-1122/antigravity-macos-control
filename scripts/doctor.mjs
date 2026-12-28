@@ -69,6 +69,7 @@ async function runDoctor(asJson, ciMode) {
       if (driverHealth.available) {
         console.log(`  - Permissions     : ax_trusted=${Boolean(driverHealth.ax_trusted)}, post_event=${Boolean(driverHealth.post_event_access)}, screen_capture=${Boolean(driverHealth.screen_capture_access)}`)
         console.log(`  - SkyLight SPI    : window_id=${Boolean(driverHealth.window_id_spi)}, post=${Boolean(driverHealth.skylight_post_spi)}, focus_no_raise=${Boolean(driverHealth.skylight_focus_spi)}, auth=${Boolean(driverHealth.skylight_auth_spi)}, ws_invalid=${Boolean(driverHealth.windowserver_connection_invalid)}`)
+        console.log(`  - Virtual cursor  : enabled=${Boolean(driverHealth.virtual_cursor?.enabled)} (auto-hides on idle, ANTIGRAVITY_MACOS_VIRTUAL_CURSOR=0 to disable)`)
         if (!driverHealth.ax_trusted) console.log('      ! Accessibility permission is not granted in this shell.\n      ! Grant Accessibility in System Settings -> Privacy & Security -> Accessibility to Antigravity (or your terminal / native driver binary).')
       } else console.log('      ! Run: ./scripts/build.sh')
       console.log(`  - Memory file     : ${report.memory.file} (apps=${report.memory.apps}, urls=${report.memory.urls}, profiles=${report.memory.profiles}, elements=${report.memory.elements}, workflows=${report.memory.workflows})\n  - Overall         : ${report.ok ? 'PASS' : 'DEGRADED'}`)

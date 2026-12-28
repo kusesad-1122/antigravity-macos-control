@@ -13,7 +13,7 @@ import { createEngineClient } from './engine-client.mjs'
 import { createTools } from './tools.mjs'
 
 export const SERVER_NAME = 'antigravity-macos-control'
-export const SERVER_VERSION = '1.0.0'
+export const SERVER_VERSION = '1.1.0'
 
 const SUPPORTED_VERSIONS = new Set(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'])
 const MAX_FRAME_BYTES = 16 * 1024 * 1024
