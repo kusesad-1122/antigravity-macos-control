@@ -1,6 +1,8 @@
 <div align="center">
 
-<img src="assets/logo.svg" width="72" height="72" alt="macOS Control MCP 图标" />
+<img src="assets/banner.jpg" width="100%" alt="macOS Control MCP 封面图" />
+
+<br />
 
 # macOS Control MCP
 

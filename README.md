@@ -1,6 +1,8 @@
 <div align="center">
 
-<img src="assets/logo.svg" width="72" height="72" alt="macOS Control MCP logo" />
+<img src="assets/banner.jpg" width="100%" alt="macOS Control MCP banner" />
+
+<br />
 
 # macOS Control MCP
 
@@ -312,7 +314,9 @@ npm run doctor        # Health check, permissions, SkyLight SPI, MCP smoke test
 ```text
 macos-control-mcp/
 ├── .github/workflows/ci.yml              # macOS CI: syntax, build, --self-test, unit tests, doctor --ci
-├── assets/logo.svg                       # Icon
+├── assets/
+│   ├── banner.jpg                        # Hero banner (generated with Gemini Nano Banana 3)
+│   └── logo.svg                          # Icon
 ├── bin/                                  # Local build output (gitignored)
 ├── native/                               # Modular self-contained Swift native engine
 │   ├── Core.swift                        # Fast UTF-8 JSON emitter, cached TCC, zero-sleep RunLoop, AX primitives
