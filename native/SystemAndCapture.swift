@@ -187,15 +187,42 @@ private typealias CGDisplayCreateImageFn = @convention(c) (CGDirectDisplayID) ->
 private let cgWinImgFn: CGWindowListCreateImageFn? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage").map { unsafeBitCast($0, to: CGWindowListCreateImageFn.self) }
 private let cgDispImgFn: CGDisplayCreateImageFn? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGDisplayCreateImage").map { unsafeBitCast($0, to: CGDisplayCreateImageFn.self) }
 
+private func isUniformBlackFrame(_ cg: CGImage) -> Bool {
+    let w = 32, h = 18
+    var buf = [UInt8](repeating: 0, count: w * h * 4)
+    guard let ctx = CGContext(
+        data: &buf, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+    ) else { return false }
+    ctx.interpolationQuality = .low
+    ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+    var maxCh: UInt8 = 0
+    var i = 0
+    while i < buf.count {
+        if buf[i] > maxCh { maxCh = buf[i] }
+        if buf[i + 1] > maxCh { maxCh = buf[i + 1] }
+        if buf[i + 2] > maxCh { maxCh = buf[i + 2] }
+        if maxCh > 3 { return false }
+        i += 4
+    }
+    return true
+}
+
 private func captureInProcess(windowId: Int?, displayIndex: Int?, maxWidth: Int) -> (image: CGImage, origW: Int, origH: Int)? {
-    if let wid = windowId, wid > 0 {
-        if let wid32 = safeWindowID32(wid), let cg = cgWinImgFn?(.null, .optionIncludingWindow, wid32, [.boundsIgnoreFraming, .bestResolution])?.takeRetainedValue(), cg.width > 0 && cg.height > 0 {
-            return (cg, cg.width, cg.height)
+    // On macOS 26+, legacy CGDisplayCreateImage / CGWindowListCreateImage route through
+    // RPScreenRecorder and can stall ~9s returning a solid-black frame or time out.
+    let useLegacyCG = ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26
+    if useLegacyCG {
+        if let wid = windowId, wid > 0 {
+            if let wid32 = safeWindowID32(wid), let cg = cgWinImgFn?(.null, .optionIncludingWindow, wid32, [.boundsIgnoreFraming, .bestResolution])?.takeRetainedValue(), cg.width > 0 && cg.height > 0 {
+                return (cg, cg.width, cg.height)
+            }
+        } else {
+            let ids = activeDisplayIDs()
+            let dispId = displayIndex.flatMap { ($0 >= 1 && $0 <= ids.count) ? ids[$0 - 1] : nil } ?? CGMainDisplayID()
+            if let cg = cgDispImgFn?(dispId)?.takeRetainedValue(), cg.width > 0 && cg.height > 0 { return (cg, cg.width, cg.height) }
         }
-    } else {
-        let ids = activeDisplayIDs()
-        let dispId = displayIndex.flatMap { ($0 >= 1 && $0 <= ids.count) ? ids[$0 - 1] : nil } ?? CGMainDisplayID()
-        if let cg = cgDispImgFn?(dispId)?.takeRetainedValue(), cg.width > 0 && cg.height > 0 { return (cg, cg.width, cg.height) }
     }
     if #available(macOS 14.0, *) {
         let contentBox = SyncBox<SCShareableContent?>(nil), sem = DispatchSemaphore(value: 0)
@@ -219,7 +246,7 @@ private func captureInProcess(windowId: Int?, displayIndex: Int?, maxWidth: Int)
     return nil
 }
 
-private func captureViaCLI(windowId: Int?, displayIndex: Int?) throws -> CGImage {
+private func captureViaCLI(windowId: Int?, displayIndex: Int?, maxWidth: Int) throws -> (image: CGImage, origW: Int, origH: Int) {
     let rawPath = (NSTemporaryDirectory() as NSString).appendingPathComponent("ag-macos-cap-\(getpid())-\(UUID().uuidString).png")
     defer { try? FileManager.default.removeItem(atPath: rawPath) }
     let scArgs = ["-x"] + ((windowId ?? 0) > 0 ? ["-o", "-l", String(windowId!)] : (displayIndex ?? 0) > 0 ? ["-D", String(displayIndex!)] : ["-m"]) + [rawPath]
@@ -227,10 +254,30 @@ private func captureViaCLI(windowId: Int?, displayIndex: Int?) throws -> CGImage
     guard res.status == 0, FileManager.default.fileExists(atPath: rawPath) else {
         throw DriverError("CAPTURE_FAILED", res.stderr.isEmpty ? "screencapture exited \(res.status)" : res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
     }
-    guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: rawPath) as CFURL, nil), let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+    let rawData = try Data(contentsOf: URL(fileURLWithPath: rawPath))
+    guard let src = CGImageSourceCreateWithData(rawData as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
         throw DriverError("CAPTURE_DECODE_FAILED", "could not decode captured screenshot")
     }
-    return cg
+    let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+    let propW = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+    let propH = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+    // Decode eagerly before returning: CGImageSourceCreateImageAtIndex is lazy and would read black once rawPath is deleted.
+    let cg: CGImage?
+    if maxWidth > 0 && propW > maxWidth {
+        let thumbOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxWidth,
+        ]
+        cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary)
+    } else {
+        cg = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    }
+    guard let image = cg else {
+        throw DriverError("CAPTURE_DECODE_FAILED", "could not decode captured screenshot")
+    }
+    return (image, propW > 0 ? propW : image.width, propH > 0 ? propH : image.height)
 }
 
 func captureImage(windowId: Int?, displayIndex: Int?, maxWidth: Int, format: String, quality: Double) throws -> [String: Any] {
@@ -238,8 +285,27 @@ func captureImage(windowId: Int?, displayIndex: Int?, maxWidth: Int, format: Str
         throw DriverError("SCREEN_RECORDING_PERMISSION_MISSING", "Screen Recording permission is required for screenshot capture", remediation: "Grant Screen Recording permission in System Settings → Privacy & Security → Screen & System Audio Recording, then retry. For fast control without screenshots, omit include_screenshot.")
     }
     var outImg: CGImage; let origW: Int, origH: Int
-    if let fast = captureInProcess(windowId: windowId, displayIndex: displayIndex, maxWidth: maxWidth) { outImg = fast.image; origW = fast.origW; origH = fast.origH }
-    else { outImg = try captureViaCLI(windowId: windowId, displayIndex: displayIndex); origW = outImg.width; origH = outImg.height }
+    if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26 {
+        do {
+            let cli = try captureViaCLI(windowId: windowId, displayIndex: displayIndex, maxWidth: maxWidth)
+            outImg = cli.image; origW = cli.origW; origH = cli.origH
+        } catch let cliError {
+            if let fast = captureInProcess(windowId: windowId, displayIndex: displayIndex, maxWidth: maxWidth) {
+                outImg = fast.image; origW = fast.origW; origH = fast.origH
+            } else {
+                throw cliError
+            }
+        }
+    } else if let fast = captureInProcess(windowId: windowId, displayIndex: displayIndex, maxWidth: maxWidth) {
+        if isUniformBlackFrame(fast.image), let cli = try? captureViaCLI(windowId: windowId, displayIndex: displayIndex, maxWidth: maxWidth) {
+            outImg = cli.image; origW = cli.origW; origH = cli.origH
+        } else {
+            outImg = fast.image; origW = fast.origW; origH = fast.origH
+        }
+    } else {
+        let cli = try captureViaCLI(windowId: windowId, displayIndex: displayIndex, maxWidth: maxWidth)
+        outImg = cli.image; origW = cli.origW; origH = cli.origH
+    }
 
     var finalW = outImg.width, finalH = outImg.height
     if maxWidth > 0 && finalW > maxWidth {

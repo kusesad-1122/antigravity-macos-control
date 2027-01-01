@@ -1,15 +1,16 @@
 <div align="center">
 
-<img src="assets/logo.svg" width="72" height="72" alt="Antigravity macOS Control logo" />
+<img src="assets/logo.svg" width="72" height="72" alt="macOS Control MCP logo" />
 
-# Antigravity macOS Control
+# macOS Control MCP
 
-**Self-contained, ultra-fast macOS desktop control & zero-hijack background Accessibility automation for Antigravity.**
+**Self-contained, zero-dependency macOS desktop control & zero-hijack background Accessibility MCP server for any AI agent.**
 
-[![CI](https://github.com/kusesad-1122/antigravity-macos-control/actions/workflows/ci.yml/badge.svg)](https://github.com/kusesad-1122/antigravity-macos-control/actions/workflows/ci.yml)
+[![CI](https://github.com/kusesad-1122/macos-control-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/kusesad-1122/macos-control-mcp/actions/workflows/ci.yml)
 [![Platform: macOS](https://img.shields.io/badge/platform-macOS-0F172A?logo=apple)](https://www.apple.com/macos/)
 [![Swift](https://img.shields.io/badge/native-Swift-F05138?logo=swift&logoColor=white)](native/)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)](package.json)
+[![MCP: stdio](https://img.shields.io/badge/MCP-stdio-7C3AED)](#connect-from-any-ai-agent)
 [![Dependencies: Zero](https://img.shields.io/badge/dependencies-0-2563EB)](#architecture)
 [![License: MIT](https://img.shields.io/badge/license-MIT-10B981)](LICENSE)
 
@@ -19,15 +20,16 @@ English | [简体中文](README.zh-CN.md)
 
 ---
 
-## Why Antigravity macOS Control?
+## Why macOS Control MCP?
 
 Traditional desktop automation either hijacks your mouse cursor and foreground window, burns thousands of vision tokens taking screenshots every turn, or crawls through AppleScript subprocesses.
 
-**Antigravity macOS Control** is built from the ground up as a **completely standalone, zero-dependency Antigravity plugin**:
+**macOS Control MCP** works with **any stdio MCP client** — Claude Code, Codex, Cursor, Windsurf, Grok Build, Antigravity, or custom agent harnesses:
 
-- **Zero external daemons or dependencies** — One self-contained modular Swift native engine (`native/*.swift` → `bin/antigravity-macos-driver`) plus a zero-dependency Node.js ESM MCP server (`server/*.mjs`). Clone and install in one command.
-- **Zero cursor hijack & zero focus steal** — Background pointer, scroll, drag, keyboard, and typing operations route directly to the target window via macOS SkyLight (`SLEventPostToPid` + focus-without-raise + `SLSEventAuthenticationMessage`), including automatic detection and routing for remote XPC panels (`NSOpenPanel` / `NSSavePanel` / `AXSheet`). Keep working in your active window while the agent drives background apps.
+- **Zero external daemons or dependencies** — One self-contained modular Swift native engine (`native/*.swift` → `bin/antigravity-macos-driver`) plus a zero-dependency Node.js ESM MCP server (`server/*.mjs`). Clone, build, and attach to any agent in minutes.
+- **Zero cursor hijack & zero focus steal** — Background pointer, scroll, drag, keyboard, and typing operations route directly to the target window via macOS SkyLight (`SLEventPostToPid` + focus-without-raise + `SLSEventAuthenticationMessage`), including automatic detection and routing for remote XPC panels (`NSOpenPanel` / `NSSavePanel` / `AXSheet`). Keep working in your active window while agents drive background apps.
 - **Accessibility-first, low-token observation** — Batched `AXUIElementCopyMultipleAttributeValues` tree walking (default `max_depth=30` for deep Electron/Chromium apps), `AXVisibleRows`-first table traversal (no 3,000-row stalls), lazy action IPC, `root_token` subtree scoping, `compact` mode, zero-size clipping exclusion, and stale-protected `element_token`s (`sN:eM`). Screenshots are strictly opt-in.
+- **Reliable macOS 26+ capture** — On macOS 26+, screenshot capture routes through `/usr/sbin/screencapture` with eager `CGImageSource` decoding (`kCGImageSourceShouldCacheImmediately: true`) before temp-file cleanup, avoiding ReplayKit stalls and uniform black frames from legacy `CGDisplayCreateImage` / `CGWindowListCreateImage`. Older macOS releases stay on the fast in-process CG path with automatic uniform-black-frame fallback.
 - **Self-learning unified memory** — Automatically remembers app aliases/bundle IDs, sanitized URLs, per-app AX profiles (`needs_enhanced_ax`, `recommended_max_depth`), non-sensitive UI element locators (`needs_fallback_click`), and multi-step workflows in a single `0600` file. Never stores typed text, passwords, `AXValue`, or URL query strings.
 - **Built-in macOS degradation** — Passing `degrade: true` transparently falls back to stock macOS utilities (`osascript`, `open`, `pbcopy`/`pbpaste`, `defaults`, `shortcuts`) with safe argv passing when needed.
 
@@ -36,7 +38,7 @@ Traditional desktop automation either hijacks your mouse cursor and foreground w
 ## Architecture
 
 ```text
-Antigravity Host
+Any MCP-Compatible AI Agent (Claude Code / Codex / Cursor / Grok Build / Antigravity)
    │  MCP over stdio (JSON-RPC 2.0: newline + Content-Length framing, multimodal text+image)
    ▼
 server/mcp-server.mjs  (Zero-dependency Node.js ESM)
@@ -53,17 +55,19 @@ bin/antigravity-macos-driver  (Compiled from modular native/*.swift)
    ├── native/SkyLight.swift          SLEventPostToPid, focus-without-raise, window stamping, fast remote XPC routing
    ├── native/Input.swift             Cached UCKeyTranslate layouts, chunked Unicode typing, HID + background input
    ├── native/AXTree.swift            4-worker concurrent BFS, projection pushdown, AXVisibleRows-first, snapshot store
-   ├── native/SystemAndCapture.swift  In-process window/display capture (CG + SCKit), apps, CFPreferences, Shortcuts
+   ├── native/SystemAndCapture.swift  macOS 26+ eager CLI capture + pre-26 in-process CG + black-frame fallback, apps, prefs
    ├── native/Overlay.swift           Click-through floating virtual cursor & optional pulse ring overlay
    ├── native/SelfTest.swift          148 headless-safe native self-tests (--self-test)
    └── native/main.swift              Buffered C getline NDJSON loop + per-request autoreleasepool + native batch
 ```
 
+> **Backward compatibility:** The repository was renamed from `antigravity-macos-control` to `macos-control-mcp`. Internal identifiers (`bin/antigravity-macos-driver`, `serverInfo.name`, `plugin.json` `name`, `ANTIGRAVITY_MACOS_*` env vars, and `~/Library/Application Support/antigravity-macos-control/memory.json`) are intentionally kept unchanged so existing TCC grants, scripts, and agent configs continue working without breakage. GitHub automatically redirects the old repository URL.
+
 ---
 
 ## Comparison vs. Traditional Approaches
 
-| Capability | Antigravity macOS Control | AppleScript / `osascript` | Screenshot + Vision Only | Foreground HID (`pyautogui` / `cliclick`) |
+| Capability | macOS Control MCP | AppleScript / `osascript` | Screenshot + Vision Only | Foreground HID (`pyautogui` / `cliclick`) |
 | --- | --- | --- | --- | --- |
 | **Control latency** | **0.2–3 ms** (persistent native driver) | 250–900 ms per subprocess | 1,500–4,000+ ms (capture + VLM) | 15–120 ms |
 | **Leaves user cursor untouched** | **Yes** (SkyLight `SLEventPostToPid` + `preserve_cursor`) | Partial (clicks still move cursor) | No | No |
@@ -91,7 +95,7 @@ Measured end-to-end through the MCP tool handler (`server/mcp-server.mjs` → `b
 | `macos_inspect({ mode: "desktop_state" })` | **2.11 ms** | 1.55 ms | Full desktop state (`screen` + `frontmost` + `apps` + `windows`) in 1 batch |
 | `macos_inspect({ mode: "find_elements", role: "AXButton" })` | **75.01 ms** | 69.28 ms | Projection-pushdown + 4-worker concurrent BFS on live Electron window |
 | `macos_inspect({ mode: "window_state", interactive_only: true, compact: true })` | **163.06 ms** | 129.02 ms | Deep tree walk (`max_depth=30`) + compact output on live Electron window |
-| `macos_inspect({ mode: "screenshot", max_width: 1280 })` | **104–186 ms** | 83.97 ms | In-process zero-disk CG/ScreenCaptureKit capture + JPEG encode |
+| `macos_inspect({ mode: "screenshot", max_width: 1280 })` | **104–423 ms** | 83.97 ms | Pre-26: in-process CG (`104–186 ms`); macOS 26.7.3: eager `screencapture` decode (`~227 ms` window / `~423 ms` desktop) |
 
 > Tip: Using `root_token` to scope `window_state` / `find_elements` to a single dialog, `AXSheet`, or sidebar typically completes in `< 20 ms` without invalidating the parent window snapshot.
 
@@ -105,26 +109,63 @@ Measured end-to-end through the MCP tool handler (`server/mcp-server.mjs` → `b
 - **Xcode Command Line Tools** (`xcode-select --install` for `swiftc`)
 - **Node.js >= 20**
 
-### One-Command Install
+### Build & Self-Test (Universal)
 
 ```bash
-git clone https://github.com/kusesad-1122/antigravity-macos-control.git
-cd antigravity-macos-control
+git clone https://github.com/kusesad-1122/macos-control-mcp.git
+cd macos-control-mcp
+./scripts/install.sh --no-link
+```
+
+`--no-link` compiles `native/*.swift` into `bin/antigravity-macos-driver`, runs all `148` native `--self-test` checks, and verifies the MCP server via `scripts/doctor.mjs` without symlinking into any host-specific plugin directory.
+
+> Omit `--no-link` (`./scripts/install.sh`) if you also want to symlink into Antigravity's plugin folder (`~/.gemini/config/plugins/antigravity-macos-control`).
+
+---
+
+## Connect from Any AI Agent
+
+Replace `/ABS/PATH/TO/macos-control-mcp` with your cloned directory path (and use the full path from `command -v node` if your host app runs with a minimal `PATH`).
+
+### Standard MCP JSON (Claude Code / Cursor / Windsurf / Cline / Generic Clients)
+
+```json
+{
+  "mcpServers": {
+    "macos_control": {
+      "command": "node",
+      "args": ["/ABS/PATH/TO/macos-control-mcp/server/mcp-server.mjs"]
+    }
+  }
+}
+```
+
+### TOML (Grok Build `~/.grok/config.toml` / Codex `~/.codex/config.toml`)
+
+```toml
+[mcp_servers.macos_control]
+command = "node"
+args = ["/ABS/PATH/TO/macos-control-mcp/server/mcp-server.mjs"]
+startup_timeout_sec = 30
+tool_timeout_sec = 60
+```
+
+### Antigravity Plugin (One-Command Auto-Discovery)
+
+```bash
 ./scripts/install.sh
 ```
 
-What `install.sh` does:
-1. Compiles `native/*.swift` into `bin/antigravity-macos-driver` (with ad-hoc `codesign`).
-2. Runs all `148` native `--self-test` checks.
-3. Symlinks this repository into `~/.gemini/config/plugins/antigravity-macos-control` (auto-discovered by Antigravity without touching `config.json`).
-4. Runs `node scripts/doctor.mjs` to verify MCP handshake, native driver health, and macOS permissions.
+Restart Antigravity after installation so the 4 MCP tools and built-in skill load cleanly.
 
-Restart Antigravity after installation so the 4 MCP tools and built-in skill load cleanly (you can enable/disable it anytime from Antigravity's Customizations page).
+### Optional Skill Attachment
+
+For agents that support `SKILL.md` instruction packs, symlink `skills/antigravity-macos-control` into your agent's skills directory (for example `~/.grok/skills/`).
 
 ### Uninstall
 
 ```bash
-./scripts/uninstall.sh                  # Unlinks plugin from ~/.gemini/config/plugins (keeps memory.json)
+./scripts/uninstall.sh                  # Unlinks Antigravity plugin symlink (keeps memory.json)
 ./scripts/uninstall.sh --purge-memory   # Also deletes ~/Library/Application Support/antigravity-macos-control
 ```
 
@@ -139,13 +180,14 @@ Restart Antigravity after installation so the 4 MCP tools and built-in skill loa
 
 ### Tips & Troubleshooting
 
-1. **Grant Accessibility to the host app**: Add **Antigravity** (and **Terminal** / **iTerm** if running `npm test` from the command line).
-2. **After rebuilding the native driver**: macOS TCC ties permissions to code signatures. Because `bin/antigravity-macos-driver` inherits trust from its host process (Antigravity / Terminal), granting Accessibility to the host app avoids re-prompting on every rebuild. If you added the binary directly, toggle it off and back on in Accessibility settings after rebuilding.
-3. **Check status anytime**:
+1. **Grant Accessibility to the host app**: Add the host app launching the MCP server (e.g., **Claude**, **Cursor**, **Grok Build**, **Antigravity**, and **Terminal** / **iTerm** when running CLI tests).
+2. **After rebuilding the native driver**: macOS TCC ties permissions to code signatures. Because `bin/antigravity-macos-driver` inherits trust from its host process, granting Accessibility to the host app avoids re-prompting on every rebuild. If you added the binary directly, toggle it off and back on in Accessibility settings after rebuilding.
+3. **macOS 26+ black screenshot or timeout**: Fixed in `native/SystemAndCapture.swift` — pull latest and run `npm run build` so `bin/antigravity-macos-driver` uses the eager `/usr/sbin/screencapture` decode path on macOS 26+.
+4. **Check status anytime**:
    ```bash
    npm run doctor
    ```
-   Or from Antigravity: `macos_control({ action: "engine.doctor" })`.
+   Or via MCP: `macos_control({ action: "engine.doctor" })`.
 
 ---
 
@@ -222,7 +264,7 @@ Deterministic condition polling without blind sleeps:
 
 ## Unified Persistent Memory & Privacy
 
-All learned state lives in a single plugin-owned JSON file:
+All learned state lives in a single JSON file:
 
 ```text
 ~/Library/Application Support/antigravity-macos-control/memory.json   (mode 0600, atomic writes)
@@ -268,9 +310,9 @@ npm run doctor        # Health check, permissions, SkyLight SPI, MCP smoke test
 ### Project Structure
 
 ```text
-antigravity-macos-control/
+macos-control-mcp/
 ├── .github/workflows/ci.yml              # macOS CI: syntax, build, --self-test, unit tests, doctor --ci
-├── assets/logo.svg                       # Plugin icon
+├── assets/logo.svg                       # Icon
 ├── bin/                                  # Local build output (gitignored)
 ├── native/                               # Modular self-contained Swift native engine
 │   ├── Core.swift                        # Fast UTF-8 JSON emitter, cached TCC, zero-sleep RunLoop, AX primitives
@@ -278,13 +320,13 @@ antigravity-macos-control/
 │   ├── SkyLight.swift                    # SLEventPostToPid, focus-without-raise, fast remote XPC routing
 │   ├── Input.swift                       # Cached UCKeyTranslate layouts, HID + SkyLight background input
 │   ├── AXTree.swift                      # 4-worker concurrent BFS, projection pushdown, snapshot store
-│   ├── SystemAndCapture.swift            # In-process CG/ScreenCaptureKit capture, apps, CFPreferences, Shortcuts
+│   ├── SystemAndCapture.swift            # macOS 26+ eager CLI capture + pre-26 CG + black-frame fallback, prefs
 │   ├── Overlay.swift                     # Click-through virtual cursor & optional pulse ring overlay
 │   ├── SelfTest.swift                    # 148 headless-safe native self-tests
 │   └── main.swift                        # Buffered C getline NDJSON loop + autoreleasepool + native batch
 ├── scripts/
 │   ├── build.sh                          # Compile + ad-hoc codesign native driver
-│   ├── install.sh                        # One-command build, self-test, symlink & doctor
+│   ├── install.sh                        # Build, self-test, optional Antigravity symlink (--no-link) & doctor
 │   ├── uninstall.sh                      # Clean unlink & optional memory purge
 │   └── doctor.mjs                        # Diagnostics, MCP smoke test & tool-loading switcher
 ├── server/
@@ -297,7 +339,7 @@ antigravity-macos-control/
 │   ├── fast-path.mjs                     # Bilingual quick grammar, AX diff & dangerous-chord guards
 │   └── format.mjs                        # Token-efficient rendering & JSON-preserving trimmer
 ├── skills/antigravity-macos-control/
-│   └── SKILL.md                          # Built-in Antigravity agent skill instructions
+│   └── SKILL.md                          # Agent skill instructions
 ├── tests/
 │   ├── protocol.test.mjs                 # Action mapping, validation & built-in fallback tests
 │   ├── memory.test.mjs                   # Unified memory, sanitization & workflow episode tests

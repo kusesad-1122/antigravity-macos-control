@@ -1,13 +1,13 @@
 {
   "name": "antigravity-macos-control",
   "version": "1.1.0",
-  "description": "Standalone, self-contained macOS desktop control & background Accessibility automation plugin for Antigravity.",
+  "description": "Self-contained, zero-dependency macOS desktop control & zero-hijack SkyLight background Accessibility MCP server for AI agents.",
   "type": "module",
   "license": "MIT",
-  "homepage": "https://github.com/kusesad-1122/antigravity-macos-control#readme",
+  "homepage": "https://github.com/kusesad-1122/macos-control-mcp#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/kusesad-1122/antigravity-macos-control.git"
+    "url": "https://github.com/kusesad-1122/macos-control-mcp.git"
   },
   "engines": {
     "node": ">=20.0.0"

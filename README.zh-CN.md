@@ -1,15 +1,16 @@
 <div align="center">
 
-<img src="assets/logo.svg" width="72" height="72" alt="Antigravity macOS Control 图标" />
+<img src="assets/logo.svg" width="72" height="72" alt="macOS Control MCP 图标" />
 
-# Antigravity macOS Control
+# macOS Control MCP
 
-**专为 Antigravity 打造的独立自包含、零外部依赖、不抢鼠标不抢焦点的 macOS 原生桌面控制与后台无障碍自动化插件。**
+**面向任意 AI Agent 的独立自包含、零外部依赖、不抢鼠标不抢焦点的 macOS 原生桌面控制与后台无障碍 MCP 服务器。**
 
-[![CI](https://github.com/kusesad-1122/antigravity-macos-control/actions/workflows/ci.yml/badge.svg)](https://github.com/kusesad-1122/antigravity-macos-control/actions/workflows/ci.yml)
+[![CI](https://github.com/kusesad-1122/macos-control-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/kusesad-1122/macos-control-mcp/actions/workflows/ci.yml)
 [![平台: macOS](https://img.shields.io/badge/platform-macOS-0F172A?logo=apple)](https://www.apple.com/macos/)
 [![Swift](https://img.shields.io/badge/native-Swift-F05138?logo=swift&logoColor=white)](native/)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)](package.json)
+[![MCP: stdio](https://img.shields.io/badge/MCP-stdio-7C3AED)](#接入任意-ai-agent)
 [![外部依赖: 0](https://img.shields.io/badge/dependencies-0-2563EB)](#架构总览)
 [![开源协议: MIT](https://img.shields.io/badge/license-MIT-10B981)](LICENSE)
 
@@ -23,12 +24,13 @@
 
 传统的 macOS 桌面自动化方案要么疯狂抢占鼠标光标和前台焦点、打断用户正常工作，要么每一步都截大图烧掉海量视觉 Token，要么反复拉起 AppleScript 子进程导致极高延迟。
 
-**Antigravity macOS Control** 是一款面向开源与日常生产力设计的**完全独立自包含 Antigravity 插件**：
+**macOS Control MCP** 可直接接入**任意支持 stdio MCP 协议的 AI Agent**（如 Claude Code、Codex、Cursor、Windsurf、Grok Build、Antigravity 等）：
 
-- **零外部守护进程、零第三方依赖** — 将所有原生 macOS 控制与无障碍观察能力统一整合进一套模块化 Swift 源码（`native/*.swift` → `bin/antigravity-macos-driver`），搭配零依赖 Node.js ESM MCP 服务端（`server/*.mjs`）。克隆后一条命令即可编译安装。
+- **零外部守护进程、零第三方依赖** — 将所有原生 macOS 控制与无障碍观察能力统一整合进一套模块化 Swift 源码（`native/*.swift` → `bin/antigravity-macos-driver`），搭配零依赖 Node.js ESM MCP 服务端（`server/*.mjs`）。克隆后一条命令即可编译使用。
 - **真正不抢鼠标、不抢前台焦点** — 通过 macOS SkyLight 后台投递管线（`SLEventPostToPid` + 无抬升焦点切换 + `SLSEventAuthenticationMessage` 键盘认证信封）直接将点击、右键、滚轮、拖拽、快捷键与输入投递到后台目标窗口，并自动识别路由远程 XPC 弹窗（如 `NSOpenPanel` / `NSSavePanel` 与 `AXSheet`）。Agent 在后台操作应用时，你的主屏幕鼠标和当前输入窗口纹丝不动。
 - **无障碍优先、极低 Token 消耗** — 单次 `AXUIElementCopyMultipleAttributeValues` 批量抓取属性与子节点，默认 `max_depth=30` 直达 Electron/Chromium 深层侧边栏，`AXVisibleRows` 优先策略避免 3,000+ 行大表格卡死，支持惰性动作 IPC、`root_token` 子树局部扫描、`compact` 精简模式、默认零宽高离屏元素过滤与防过期 `element_token`（`sN:eM`）。截图默认关闭，仅按需开启。
-- **单文件统一持久化记忆** — 在插件专属单文件（`~/Library/Application Support/antigravity-macos-control/memory.json`，`0600` 权限原子写入）中自动沉淀应用别名与 `bundle_id`、脱敏 URL、应用 AX 画像（`needs_enhanced_ax`、`recommended_max_depth`）、非敏感控件定位器（`needs_fallback_click`）及多步操作工作流。绝不保存输入文本、密码、`AXValue` 或 URL 查询参数。
+- **修复 macOS 26+ 截图黑屏与超时** — 在 macOS 26+ 上优先走 `/usr/sbin/screencapture` 并在临时文件删除前通过 `CGImageSource` 开启 `kCGImageSourceShouldCacheImmediately: true` 急切解码，避开旧版 `CGDisplayCreateImage` / `CGWindowListCreateImage` 经过 ReplayKit 造成的 9s+ 阻塞与纯黑帧；macOS 26 以下版本仍走高速进程内 CG 截图，并内置纯黑帧检测回退。
+- **单文件统一持久化记忆** — 在专属单文件（`~/Library/Application Support/antigravity-macos-control/memory.json`，`0600` 权限原子写入）中自动沉淀应用别名与 `bundle_id`、脱敏 URL、应用 AX 画像（`needs_enhanced_ax`、`recommended_max_depth`）、非敏感控件定位器（`needs_fallback_click`）及多步操作工作流。绝不保存输入文本、密码、`AXValue` 或 URL 查询参数。
 - **内置系统级降级兜底** — 传入 `degrade: true` 时，可无缝回退至 macOS 自带系统工具（`osascript`、`open`、`pbcopy`/`pbpaste`、`defaults`、`shortcuts`），全程使用安全参数数组，无需额外安装任何第三方 CLI。
 
 ---
@@ -36,7 +38,7 @@
 ## 架构总览
 
 ```text
-Antigravity 宿主
+任意 MCP 宿主（Claude Code / Codex / Cursor / Grok Build / Antigravity）
    │  MCP over stdio（JSON-RPC 2.0：支持换行与 Content-Length 帧、原生多模态 text+image）
    ▼
 server/mcp-server.mjs  （零第三方依赖 Node.js ESM）
@@ -53,17 +55,19 @@ bin/antigravity-macos-driver  （由模块化 native/*.swift 编译生成）
    ├── native/SkyLight.swift          SLEventPostToPid、无抬升焦点切换、窗口坐标盖章、极速远程 XPC 路由
    ├── native/Input.swift             缓存式 UCKeyTranslate 布局、UTF-16 分块输入、前台 HID 与后台投递
    ├── native/AXTree.swift            4 线程并发层级 BFS、谓词下推、AXVisibleRows 优先遍历与防过期快照
-   ├── native/SystemAndCapture.swift  进程内零落盘截屏（CG + ScreenCaptureKit）、应用/偏好/快捷指令/诊断
+   ├── native/SystemAndCapture.swift  macOS 26+ 急切解码 CLI 截屏 + 旧系统进程内 CG + 黑帧回退、应用/偏好/诊断
    ├── native/Overlay.swift           无焦点穿透式动画虚拟光标与可选脉冲环覆盖层
    ├── native/SelfTest.swift          148 项无头 CI 安全的原生自检（--self-test）
    └── native/main.swift              缓冲 C getline NDJSON 主循环 + 每请求 autoreleasepool + 原生批量执行
 ```
 
+> **向后兼容说明**：GitHub 仓库已从 `antigravity-macos-control` 重命名为 `macos-control-mcp`（GitHub 会自动重定向旧地址）。为避免破坏现有 TCC 授权、脚本与本地宿主配置，内部二进制名（`bin/antigravity-macos-driver`）、MCP `serverInfo.name`、`plugin.json` 的 `name`、环境变量前缀（`ANTIGRAVITY_MACOS_*`）及记忆文件路径（`~/Library/Application Support/antigravity-macos-control/memory.json`）暂保持不变。
+
 ---
 
 ## 与传统方案对比
 
-| 能力维度 | Antigravity macOS Control | AppleScript / `osascript` | 纯截图 + 视觉模型（VLM） | 前台 HID 模拟（`pyautogui` / `cliclick`） |
+| 能力维度 | macOS Control MCP | AppleScript / `osascript` | 纯截图 + 视觉模型（VLM） | 前台 HID 模拟（`pyautogui` / `cliclick`） |
 | --- | --- | --- | --- | --- |
 | **执行延迟** | **0.2–3 ms**（常驻原生引擎） | 每次子进程 250–900 ms | 1,500–4,000+ ms（截图 + 识图） | 15–120 ms |
 | **不抢用户物理鼠标** | **支持**（SkyLight 后台投递 + `preserve_cursor`） | 部分支持（点击仍会移动鼠标） | 不支持 | 不支持 |
@@ -91,7 +95,7 @@ bin/antigravity-macos-driver  （由模块化 native/*.swift 编译生成）
 | `macos_inspect({ mode: "desktop_state" })` | **2.11 ms** | 1.55 ms | 单次调用获取完整桌面全局状态（4 合 1） |
 | `macos_inspect({ mode: "find_elements", role: "AXButton" })` | **75.01 ms** | 69.28 ms | 投影下推 + 4 线程并发 BFS 检索 Electron 窗口按钮 |
 | `macos_inspect({ mode: "window_state", interactive_only: true, compact: true })` | **163.06 ms** | 129.02 ms | 30 层深度遍历 + 精简输出（实机 Electron 窗口） |
-| `macos_inspect({ mode: "screenshot", max_width: 1280 })` | **104–186 ms** | 83.97 ms | 进程内零落盘 CG / ScreenCaptureKit 截图 + JPEG 编码 |
+| `macos_inspect({ mode: "screenshot", max_width: 1280 })` | **104–423 ms** | 83.97 ms | macOS 26 以下进程内 CG（`104–186 ms`）；macOS 26.7.3 急切解码 `screencapture`（窗口 `~227 ms` / 桌面 `~423 ms`） |
 
 > 提示：传入 `root_token` 对弹窗、`AXSheet` 或侧边栏做局部扫描时，通常可在 `< 20 ms` 内返回，且不会使父窗口快照过期。
 
@@ -105,26 +109,63 @@ bin/antigravity-macos-driver  （由模块化 native/*.swift 编译生成）
 - **Xcode Command Line Tools**（用于 `swiftc` 编译，可执行 `xcode-select --install` 安装）
 - **Node.js >= 20**
 
-### 一键安装
+### 通用编译与自检
 
 ```bash
-git clone https://github.com/kusesad-1122/antigravity-macos-control.git
-cd antigravity-macos-control
+git clone https://github.com/kusesad-1122/macos-control-mcp.git
+cd macos-control-mcp
+./scripts/install.sh --no-link
+```
+
+`--no-link` 会编译 `native/*.swift` 生成 `bin/antigravity-macos-driver`、执行全部 `148` 项原生 `--self-test` 自检并运行 `scripts/doctor.mjs`，不会写入任何特定宿主的插件目录。
+
+> 如使用 Antigravity，直接运行 `./scripts/install.sh`（不带 `--no-link`）即可自动软链接到 `~/.gemini/config/plugins/antigravity-macos-control`。
+
+---
+
+## 接入任意 AI Agent
+
+将下方示例中的 `/ABS/PATH/TO/macos-control-mcp` 替换为实际克隆路径（如果宿主应用环境变量精简，可将 `node` 替换为 `command -v node` 输出的绝对路径）。
+
+### 通用 MCP JSON 配置（Claude Code / Cursor / Windsurf / Cline 等）
+
+```json
+{
+  "mcpServers": {
+    "macos_control": {
+      "command": "node",
+      "args": ["/ABS/PATH/TO/macos-control-mcp/server/mcp-server.mjs"]
+    }
+  }
+}
+```
+
+### TOML 配置（Grok Build `~/.grok/config.toml` / Codex `~/.codex/config.toml`）
+
+```toml
+[mcp_servers.macos_control]
+command = "node"
+args = ["/ABS/PATH/TO/macos-control-mcp/server/mcp-server.mjs"]
+startup_timeout_sec = 30
+tool_timeout_sec = 60
+```
+
+### Antigravity 插件一键安装
+
+```bash
 ./scripts/install.sh
 ```
 
-`install.sh` 会自动完成：
-1. 编译 `native/*.swift` 为 `bin/antigravity-macos-driver` 并完成本地签名。
-2. 运行全部 `148` 项原生 `--self-test` 自检。
-3. 将仓库软链接至 `~/.gemini/config/plugins/antigravity-macos-control`（Antigravity 会自动发现并加载，无需手改 `config.json`）。
-4. 运行 `node scripts/doctor.mjs` 检查 MCP 握手、原生驱动与系统权限。
+安装完成后重启 Antigravity，4 个 MCP 工具与内置 Skill 即刻生效。
 
-安装完成后重启 Antigravity，4 个 MCP 工具与内置 Skill 即刻生效（也可随时在 Antigravity 的自定义/插件页开关）。
+### 可选 Skill 挂载
 
-### 一键卸载
+若宿主支持 `SKILL.md` 技能目录，可将 `skills/antigravity-macos-control` 软链接到宿主技能目录（例如 `~/.grok/skills/`）。
+
+### 卸载
 
 ```bash
-./scripts/uninstall.sh                  # 移除插件软链接（保留记忆文件）
+./scripts/uninstall.sh                  # 移除 Antigravity 插件软链接（保留记忆文件）
 ./scripts/uninstall.sh --purge-memory   # 同时删除 ~/Library/Application Support/antigravity-macos-control
 ```
 
@@ -139,13 +180,14 @@ cd antigravity-macos-control
 
 ### 权限排错建议
 
-1. **优先给宿主应用授权**：在“辅助功能”中勾选 **Antigravity**（如需在终端运行实机集成测试，请同时勾选 **终端 / iTerm**）。
-2. **重新编译驱动后**：macOS TCC 权限与代码签名绑定，由已授权的宿主应用（Antigravity / 终端）拉起驱动时会自动继承信任，无需反复重授权；若你曾手动单独添加驱动二进制文件，重新编译后可在辅助功能列表中取消勾选再重新勾选一次。
-3. **随时自检**：
+1. **优先给宿主应用授权**：在“辅助功能”中勾选启动该 MCP 服务的宿主应用（如 **Claude**、**Cursor**、**Grok Build**、**Antigravity**，在终端跑测试时同时勾选 **终端 / iTerm**）。
+2. **重新编译驱动后**：macOS TCC 权限与代码签名绑定，由已授权的宿主应用拉起驱动时会自动继承信任，无需反复重授权；若曾手动单独添加驱动二进制文件，重新编译后可在辅助功能列表中取消勾选再重新勾选一次。
+3. **macOS 26+ 截图黑屏或超时**：已在 `native/SystemAndCapture.swift` 中修复；拉取最新代码后执行 `npm run build` 即可生效。
+4. **随时自检**：
    ```bash
    npm run doctor
    ```
-   或在 Antigravity 中直接调用 `macos_control({ action: "engine.doctor" })`。
+   或在任意 Agent 中调用 `macos_control({ action: "engine.doctor" })`。
 
 ---
 
